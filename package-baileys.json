@@ -1,0 +1,31 @@
+{
+  "name": "bot-angkatan-baileys",
+  "version": "2.0.0",
+  "description": "WhatsApp Bot using Baileys - Stable & Reliable",
+  "main": "index-baileys.js",
+  "scripts": {
+    "start": "node index-baileys.js",
+    "dev": "nodemon index-baileys.js"
+  },
+  "dependencies": {
+    "@whiskeysockets/baileys": "^6.7.9",
+    "@hapi/boom": "^10.0.1",
+    "pino": "^8.19.0",
+    "qrcode-terminal": "^0.12.0",
+    "node-cron": "^3.0.3"
+  },
+  "devDependencies": {
+    "nodemon": "^3.0.3"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "keywords": [
+    "whatsapp",
+    "bot",
+    "baileys",
+    "automation"
+  ],
+  "author": "Your Name",
+  "license": "MIT"
+}

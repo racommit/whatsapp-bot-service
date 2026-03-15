@@ -1,0 +1,452 @@
+{
+  "users": {
+    "6285691964185": {
+      "nama": "Rizky Agusti",
+      "badges": [
+        {
+          "badgeId": "responsive_member",
+          "earnedAt": "2026-01-15T17:45:44.270Z",
+          "month": "2026-01",
+          "points": 20
+        },
+        {
+          "badgeId": "helpful_contributor",
+          "earnedAt": "2026-01-16T06:03:43.762Z",
+          "month": "2026-01",
+          "points": 15
+        },
+        {
+          "badgeId": "consistent_payer",
+          "earnedAt": "2026-01-17T09:36:49.401Z",
+          "month": "2026-01",
+          "points": 30
+        }
+      ],
+      "totalPoints": 65,
+      "paymentHistory": [
+        "2025-09",
+        "2025-10",
+        "2025-11",
+        "2025-12",
+        "2026-01",
+        "2026-02",
+        "2026-03",
+        "2026-04",
+        "2026-05",
+        "2026-06",
+        "2026-07",
+        "2026-08",
+        "2026-09",
+        "2026-1",
+        "2026-10",
+        "2026-11",
+        "2026-12"
+      ],
+      "lastReset": "2026-01-15T17:45:44.248Z"
+    },
+    "6283875249389": {
+      "nama": "Ahmad Firdaus Wijanarko",
+      "badges": [
+        {
+          "badgeId": "consistent_payer",
+          "earnedAt": "2026-01-17T09:36:49.162Z",
+          "month": "2026-01",
+          "points": 30
+        }
+      ],
+      "totalPoints": 30,
+      "paymentHistory": [
+        "2025-09",
+        "2025-10",
+        "2025-11",
+        "2025-12",
+        "2026-01",
+        "2026-02",
+        "2026-03",
+        "2026-04",
+        "2026-05",
+        "2026-06",
+        "2026-07",
+        "2026-08",
+        "2026-09",
+        "2026-1",
+        "2026-10",
+        "2026-11",
+        "2026-12"
+      ],
+      "lastReset": "2026-01-16T03:05:19.684Z"
+    },
+    "6281411091135": {
+      "nama": "Idam Gatilaksono",
+      "badges": [
+        {
+          "badgeId": "consistent_payer",
+          "earnedAt": "2026-01-17T09:36:49.172Z",
+          "month": "2026-01",
+          "points": 30
+        }
+      ],
+      "totalPoints": 30,
+      "paymentHistory": [
+        "2025-09",
+        "2025-10",
+        "2025-11",
+        "2025-12",
+        "2026-01",
+        "2026-02",
+        "2026-03",
+        "2026-04",
+        "2026-05",
+        "2026-06",
+        "2026-07",
+        "2026-08",
+        "2026-09",
+        "2026-1",
+        "2026-10",
+        "2026-11",
+        "2026-12"
+      ],
+      "lastReset": "2026-01-16T03:05:19.689Z"
+    },
+    "6288232587122": {
+      "nama": "Imam Santoso",
+      "badges": [
+        {
+          "badgeId": "consistent_payer",
+          "earnedAt": "2026-01-17T09:36:49.185Z",
+          "month": "2026-01",
+          "points": 30
+        }
+      ],
+      "totalPoints": 30,
+      "paymentHistory": [
+        "2025-09",
+        "2025-10",
+        "2025-11",
+        "2025-12",
+        "2026-01",
+        "2026-02",
+        "2026-03",
+        "2026-04",
+        "2026-05",
+        "2026-06",
+        "2026-07",
+        "2026-08",
+        "2026-09",
+        "2026-1",
+        "2026-10",
+        "2026-11",
+        "2026-12"
+      ],
+      "lastReset": "2026-01-16T03:05:19.693Z"
+    },
+    "6285870279973": {
+      "nama": "Muhammad Azis Baihaqi",
+      "badges": [
+        {
+          "badgeId": "consistent_payer",
+          "earnedAt": "2026-01-17T09:36:49.234Z",
+          "month": "2026-01",
+          "points": 30
+        }
+      ],
+      "totalPoints": 30,
+      "paymentHistory": [
+        "2025-09",
+        "2025-10",
+        "2025-11",
+        "2025-12",
+        "2026-01",
+        "2026-02",
+        "2026-03",
+        "2026-04",
+        "2026-05",
+        "2026-06",
+        "2026-07",
+        "2026-08",
+        "2026-09",
+        "2026-1",
+        "2026-10",
+        "2026-11",
+        "2026-12"
+      ],
+      "lastReset": "2026-01-16T03:05:19.696Z"
+    },
+    "6285885894823": {
+      "nama": "Muhammad Mufid Saifuddin",
+      "badges": [
+        {
+          "badgeId": "consistent_payer",
+          "earnedAt": "2026-01-17T09:36:49.250Z",
+          "month": "2026-01",
+          "points": 30
+        }
+      ],
+      "totalPoints": 30,
+      "paymentHistory": [
+        "2025-09",
+        "2025-10",
+        "2025-11",
+        "2025-12",
+        "2026-01",
+        "2026-02",
+        "2026-03",
+        "2026-04",
+        "2026-05",
+        "2026-06",
+        "2026-07",
+        "2026-08",
+        "2026-09",
+        "2026-1",
+        "2026-10",
+        "2026-11",
+        "2026-12"
+      ],
+      "lastReset": "2026-01-16T03:05:19.700Z"
+    },
+    "6282351433343": {
+      "nama": "Nashar",
+      "badges": [
+        {
+          "badgeId": "consistent_payer",
+          "earnedAt": "2026-01-17T09:36:49.264Z",
+          "month": "2026-01",
+          "points": 30
+        }
+      ],
+      "totalPoints": 30,
+      "paymentHistory": [
+        "2025-09",
+        "2025-10",
+        "2025-11",
+        "2025-12",
+        "2026-01",
+        "2026-02",
+        "2026-03",
+        "2026-04",
+        "2026-05",
+        "2026-06",
+        "2026-07",
+        "2026-08",
+        "2026-09",
+        "2026-1",
+        "2026-10",
+        "2026-11",
+        "2026-12"
+      ],
+      "lastReset": "2026-01-16T03:05:19.703Z"
+    },
+    "6281293885554": {
+      "nama": "Rakhmat Ramadhani",
+      "badges": [
+        {
+          "badgeId": "consistent_payer",
+          "earnedAt": "2026-01-17T09:36:49.276Z",
+          "month": "2026-01",
+          "points": 30
+        }
+      ],
+      "totalPoints": 30,
+      "paymentHistory": [
+        "2025-09",
+        "2025-10",
+        "2025-11",
+        "2025-12",
+        "2026-01",
+        "2026-02",
+        "2026-03",
+        "2026-04",
+        "2026-05",
+        "2026-06",
+        "2026-07",
+        "2026-08",
+        "2026-09",
+        "2026-1",
+        "2026-10",
+        "2026-11",
+        "2026-12"
+      ],
+      "lastReset": "2026-01-16T03:05:19.706Z"
+    },
+    "62895320341034": {
+      "nama": "Ismi Cahyani",
+      "badges": [
+        {
+          "badgeId": "consistent_payer",
+          "earnedAt": "2026-01-17T09:36:49.342Z",
+          "month": "2026-01",
+          "points": 30
+        }
+      ],
+      "totalPoints": 30,
+      "paymentHistory": [
+        "2025-09",
+        "2025-10",
+        "2025-11",
+        "2025-12",
+        "2026-01",
+        "2026-02",
+        "2026-03",
+        "2026-04",
+        "2026-05",
+        "2026-06",
+        "2026-07",
+        "2026-08",
+        "2026-09",
+        "2026-1",
+        "2026-10",
+        "2026-11",
+        "2026-12"
+      ],
+      "lastReset": "2026-01-16T03:05:19.709Z"
+    },
+    "status@broadcast": {
+      "nama": "status@broadcast",
+      "badges": [
+        {
+          "badgeId": "responsive_member",
+          "earnedAt": "2026-01-16T07:05:15.405Z",
+          "month": "2026-01",
+          "points": 20
+        }
+      ],
+      "totalPoints": 20,
+      "paymentHistory": [],
+      "lastReset": "2026-01-16T03:41:33.976Z"
+    },
+    "4544780095555@lid": {
+      "nama": "4544780095555@lid",
+      "badges": [],
+      "totalPoints": 0,
+      "paymentHistory": [],
+      "lastReset": "2026-01-16T06:00:38.522Z"
+    },
+    "120363418648584962@newsletter": {
+      "nama": "120363418648584962@newsletter",
+      "badges": [
+        {
+          "badgeId": "responsive_member",
+          "earnedAt": "2026-01-16T11:30:51.447Z",
+          "month": "2026-01",
+          "points": 20
+        }
+      ],
+      "totalPoints": 20,
+      "paymentHistory": [],
+      "lastReset": "2026-01-16T06:07:50.085Z"
+    },
+    "132512693133458@lid": {
+      "nama": "132512693133458@lid",
+      "badges": [],
+      "totalPoints": 0,
+      "paymentHistory": [],
+      "lastReset": "2026-01-16T07:02:32.665Z"
+    },
+    "186058000056452@lid": {
+      "nama": "186058000056452@lid",
+      "badges": [],
+      "totalPoints": 0,
+      "paymentHistory": [],
+      "lastReset": "2026-01-16T07:16:59.718Z"
+    },
+    "6281398816763": {
+      "nama": "6281398816763",
+      "badges": [],
+      "totalPoints": 0,
+      "paymentHistory": [],
+      "lastReset": "2026-01-16T07:39:49.472Z"
+    },
+    "97903896969390@lid": {
+      "nama": "97903896969390@lid",
+      "badges": [],
+      "totalPoints": 0,
+      "paymentHistory": [],
+      "lastReset": "2026-01-16T08:59:22.636Z"
+    },
+    "119795328536652@lid": {
+      "nama": "119795328536652@lid",
+      "badges": [],
+      "totalPoints": 0,
+      "paymentHistory": [],
+      "lastReset": "2026-01-16T09:18:57.700Z"
+    },
+    "248446695035125@lid": {
+      "nama": "248446695035125@lid",
+      "badges": [],
+      "totalPoints": 0,
+      "paymentHistory": [],
+      "lastReset": "2026-01-16T09:38:00.633Z"
+    },
+    "218837291151412@lid": {
+      "nama": "218837291151412@lid",
+      "badges": [],
+      "totalPoints": 0,
+      "paymentHistory": [],
+      "lastReset": "2026-01-16T11:08:06.396Z"
+    },
+    "13280223453235@lid": {
+      "nama": "13280223453235@lid",
+      "badges": [],
+      "totalPoints": 0,
+      "paymentHistory": [],
+      "lastReset": "2026-01-16T11:22:00.797Z"
+    },
+    "184722399473819@lid": {
+      "nama": "184722399473819@lid",
+      "badges": [],
+      "totalPoints": 0,
+      "paymentHistory": [],
+      "lastReset": "2026-01-16T11:38:15.733Z"
+    },
+    "6287798472947": {
+      "nama": "6287798472947",
+      "badges": [],
+      "totalPoints": 0,
+      "paymentHistory": [],
+      "lastReset": "2026-01-17T06:02:45.133Z"
+    },
+    "27157145382981@lid": {
+      "nama": "27157145382981@lid",
+      "badges": [],
+      "totalPoints": 0,
+      "paymentHistory": [],
+      "lastReset": "2026-01-18T01:17:10.975Z"
+    },
+    "241411555332162@lid": {
+      "nama": "241411555332162@lid",
+      "badges": [],
+      "totalPoints": 0,
+      "paymentHistory": [],
+      "lastReset": "2026-01-18T01:35:00.078Z"
+    },
+    "155971905146935@lid": {
+      "nama": "155971905146935@lid",
+      "badges": [],
+      "totalPoints": 0,
+      "paymentHistory": [],
+      "lastReset": "2026-01-18T03:05:01.675Z"
+    },
+    "232027051843636@lid": {
+      "nama": "232027051843636@lid",
+      "badges": [],
+      "totalPoints": 0,
+      "paymentHistory": [],
+      "lastReset": "2026-01-18T03:15:05.502Z"
+    },
+    "214855856427015@lid": {
+      "nama": "214855856427015@lid",
+      "badges": [],
+      "totalPoints": 0,
+      "paymentHistory": [],
+      "lastReset": "2026-01-18T05:07:56.425Z"
+    },
+    "124339403886664@lid": {
+      "nama": "124339403886664@lid",
+      "badges": [],
+      "totalPoints": 0,
+      "paymentHistory": [],
+      "lastReset": "2026-01-18T05:27:07.206Z"
+    }
+  },
+  "monthly": {}
+}

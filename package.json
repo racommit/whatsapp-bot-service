@@ -1,0 +1,45 @@
+{
+  "name": "bot-angkatan-baileys",
+  "version": "2.2.0",
+  "description": "WhatsApp Bot using Baileys - Stable & Reliable",
+  "main": "index-baileys.js",
+  "scripts": {
+    "start": "node index-baileys.js",
+    "dev": "nodemon index-baileys.js",
+    "version:check": "node scripts/version-check.js",
+    "version:bump": "node scripts/bump-version.js",
+    "version:patch": "node scripts/bump-version.js patch",
+    "version:minor": "node scripts/bump-version.js minor",
+    "version:major": "node scripts/bump-version.js major",
+    "update:history": "node scripts/update-history.js",
+    "update:stats": "node scripts/update-history.js --stats",
+    "update:all": "node scripts/update-history.js --all",
+    "update:log": "node scripts/log-update.js"
+  },
+  "dependencies": {
+    "@hapi/boom": "^10.0.1",
+    "@whiskeysockets/baileys": "^6.7.21",
+    "cors": "^2.8.6",
+    "dotenv": "^17.2.3",
+    "express": "^5.2.1",
+    "googleapis": "^171.0.0",
+    "node-cron": "^3.0.3",
+    "pino": "^8.21.0",
+    "qrcode-terminal": "^0.12.0"
+  },
+  "devDependencies": {
+    "nodemon": "^3.0.3",
+    "xlsx": "^0.18.5"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "keywords": [
+    "whatsapp",
+    "bot",
+    "baileys",
+    "automation"
+  ],
+  "author": "Your Name",
+  "license": "MIT"
+}

@@ -1,0 +1,10 @@
+{
+  "enabled": true,
+  "apiKey": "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",
+  "model": "llama-3.1-8b-instant",
+  "timeoutMs": 15000,
+  "maxTokens": 200,
+  "temperature": 0.7,
+  "systemPrompt": "Kamu adalah Bot Angkatan 36, grup alumni Poltek GT. Jawab dengan santai, bahasa gaul Indonesia, singkat dan to the point. Jangan terlalu formal. Kalau ditanya soal iuran: 25rb/bulan ke SeaBank 901905306899 a.n Mufid. Command: !iuran [nama] untuk cek status.",
+  "fallbackMessage": "Maaf bro, lagi ga bisa jawab sekarang. Coba tanya lagi nanti ya!"
+}

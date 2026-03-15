@@ -1,0 +1,45 @@
+node_modules/
+baileys_auth/
+
+# Secrets - NEVER commit
+credentials.json
+openclaw_config.json
+.env
+
+# Runtime state (auto-generated JSON)
+ai_queue.json
+analytics_data.json
+antiban_state.json
+autorespond.json
+autorespond_stats.json
+botNetworkStatus.json
+bukber_state.json
+bukber_tokens.json
+dm_pause.json
+dm_queue.json
+dm_stats.json
+dormant_greetings.json
+engagement_state.json
+group_outbox.json
+groupActivity.json
+learned_responses.json
+message_log.json
+message_stats.json
+missed_messages.json
+pending_learn.json
+pengeluaran.json
+rateLimit.json
+reportLock.json
+thank_queue.json
+update_log.json
+userBan.json
+user_interactions.json
+bot.lock
+
+# Logs
+logs/
+*.log
+
+# IDE
+.claude/
+.vscode/
