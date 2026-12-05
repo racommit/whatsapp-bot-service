@@ -33,7 +33,7 @@ app.use((req, res, next) => {
   // Public API routes - no auth required
   // /api/logs/stream handles its own auth via query param (EventSource can't send headers)
   const publicPaths = ["/health", "/cek-iuran", "/api/public/iuran", "/api/logs/stream"];
-  if (publicPaths.includes(req.path) || req.path.startsWith("/tk/")) return next();
+  if (publicPaths.includes(req.path) || req.path.startsWith("/tk/") || req.path.startsWith("/api/public/")) return next();
 
   const authHeader = req.headers.authorization;
   const apiKey = authHeader?.replace("Bearer ", "");
@@ -74,7 +74,7 @@ function stripAnsi(str) {
 // ===============================
 const publicRateLimit = new Map();
 const PUBLIC_RATE_WINDOW = 60_000; // 1 menit
-const PUBLIC_RATE_MAX = 10; // 10 request per menit per IP
+const PUBLIC_RATE_MAX = 60; // 60 request per menit per IP (dashboard + iuran search)
 
 function checkPublicRateLimit(ip) {
   const now = Date.now();
@@ -486,16 +486,37 @@ app.get("/api/status", async (req, res) => {
 
     // Read DM stats (broadcast iuran + AI counts)
     let dmStats = { date: null, count: 0, dmCount: 0, aiCount: 0 };
+    let todayStr = null;
     try {
       const dmStatsPath = path.join(__dirname, "dm_stats.json");
       const dmStatsData = await fs.readFile(dmStatsPath, "utf8");
       const rawDmStats = JSON.parse(dmStatsData);
       // Only use if date matches today (same format as getTodayDateString in index.js)
       const now = new Date(new Date().toLocaleString("en-US", { timeZone: "Asia/Jakarta" }));
-      const todayStr = `${now.getFullYear()}-${now.getMonth() + 1}-${now.getDate()}`;
+      todayStr = `${now.getFullYear()}-${now.getMonth() + 1}-${now.getDate()}`;
       if (rawDmStats.date === todayStr) {
         dmStats = rawDmStats;
       }
+    } catch (e) {}
+
+    // Read outbound initiation state (5 orang/hari)
+    let outboundInit = { used: 0, max: 5 };
+    try {
+      if (!todayStr) {
+        const now = new Date(new Date().toLocaleString("en-US", { timeZone: "Asia/Jakarta" }));
+        todayStr = `${now.getFullYear()}-${now.getMonth() + 1}-${now.getDate()}`;
+      }
+      const outboundPath = path.join(__dirname, "outbound_today.json");
+      const outboundData = JSON.parse(await fs.readFile(outboundPath, "utf8"));
+      const recipients = Array.isArray(outboundData.outboundRecipients)
+        ? outboundData.outboundRecipients
+        : Array.isArray(outboundData.recipients)
+          ? outboundData.recipients
+          : [];
+      outboundInit = {
+        used: outboundData.date === todayStr ? recipients.length : 0,
+        max: 5,
+      };
     } catch (e) {}
 
     // Read AI queue stats
@@ -538,6 +559,7 @@ app.get("/api/status", async (req, res) => {
       quotas: {
         totalMsg:  { used: messageStats.total || 0, max: 50 },
         dmBroadcast: { used: dmStats.dmCount || 0, max: null },
+        outboundInit,
         aiResponse: { used: aiStats.sentToday || 0, max: aiStats.maxPerDay || 45 },
         groupMsg: { used: messageStats.group || 0, max: 5 },
         autorespond: { hits: arStats.totalHits, misses: arStats.totalMisses, enabled: arStats.enabled },
@@ -608,6 +630,7 @@ app.get("/api/antiban", async (req, res) => {
       control: {
         paused: state.paused || false,
         pausedAt: state.pausedAt || null,
+        pauseUntil: state.pauseUntil || null,
         pauseReason: state.pauseReason || null,
       },
       probe: {
@@ -628,7 +651,13 @@ app.post("/api/antiban/resume", async (req, res) => {
     const data = JSON.parse(await fs.readFile(statePath, "utf8"));
     data.paused = false;
     data.pausedAt = null;
+    data.pauseUntil = null;
     data.pauseReason = null;
+    data.lastRiskDecay = Date.now();
+    data.lastHandshakePenaltyAt = null;
+    // Also reset probe state to prevent immediate re-pause
+    data.probeFailCount = 0;
+    data.probeStatus = "idle";
     await fs.writeFile(statePath, JSON.stringify(data, null, 2));
     res.json({ success: true, message: "AntiBan resumed" });
   } catch (error) {
@@ -652,7 +681,10 @@ app.post("/api/antiban/reset-warmup", async (req, res) => {
     data.httpErrors = [];
     data.paused = false;
     data.pausedAt = null;
+    data.pauseUntil = null;
     data.pauseReason = null;
+    data.lastRiskDecay = Date.now();
+    data.lastHandshakePenaltyAt = null;
     await fs.writeFile(statePath, JSON.stringify(data, null, 2));
     res.json({ success: true, message: "Warm-up reset — 7 day ramp started" });
   } catch (error) {
@@ -669,8 +701,18 @@ app.post("/api/antiban/reset-risk", async (req, res) => {
     data.failedMessages = 0;
     data.consecutiveFailures = 0;
     data.httpErrors = [];
+    data.paused = false;
+    data.pausedAt = null;
+    data.pauseUntil = null;
+    data.pauseReason = null;
+    data.lastRiskDecay = Date.now();
+    data.lastHandshakePenaltyAt = null;
+    // Also reset probe state so it doesn't immediately re-inflate risk
+    data.probeFailCount = 0;
+    data.probeStatus = "idle";
+    data.riskHistory = [];
     await fs.writeFile(statePath, JSON.stringify(data, null, 2));
-    res.json({ success: true, message: "Risk score reset to 0" });
+    res.json({ success: true, message: "Risk score reset to 0 and unpaused" });
   } catch (error) {
     res.status(500).json({ error: error.message });
   }
@@ -996,7 +1038,8 @@ app.get("/api/public/iuran", async (req, res) => {
     }
 
     const { searchIuranByNama } = require("./iuran");
-    const result = await searchIuranByNama(nama);
+    const exactMatch = req.query.exact === "1";
+    const result = await searchIuranByNama(nama, false, exactMatch);
 
     if (result.type === "multiple") {
       // Multiple match — return daftar nama (tanpa detail)
@@ -1028,6 +1071,297 @@ app.get("/api/public/iuran", async (req, res) => {
     }
     console.error("Public iuran error:", err.message);
     res.status(500).json({ success: false, error: "Terjadi kesalahan server" });
+  }
+});
+
+// ─── PUBLIC LANDING PAGE APIs ─────────────────────────────────────────────
+
+// GET /api/public/angkatan-summary - Total dana, anggota, info lengkap
+app.get("/api/public/angkatan-summary", async (req, res) => {
+  try {
+    const ip = req.ip || req.socket?.remoteAddress || "unknown";
+    const limit = checkPublicRateLimit(ip);
+    if (limit.blocked) {
+      return res.status(429).json({ error: "Terlalu banyak permintaan", retryAfter: limit.retryAfter });
+    }
+
+    const { getIuranLeaderboard, getAllMembersStatus, getCurrentMonth, formatBulan } = require("./iuran");
+    const { getAllPengeluaran, getPengeluaranSummary } = require("./pengeluaran");
+
+    // Get all data in parallel
+    const [leaderboard, allMembers, allPengeluaran, pengeluaranSummary] = await Promise.all([
+      getIuranLeaderboard().catch(() => ({ members: [], totalBulan: 0 })),
+      getAllMembersStatus().catch(() => []),
+      getAllPengeluaran().catch(() => []),
+      getPengeluaranSummary().catch(() => ({})),
+    ]);
+
+    // Calculate totals
+    const totalAnggota = allMembers.length;
+    const sudahBayar = allMembers.filter(m => m.status === "lunas").length;
+    const belumBayar = totalAnggota - sudahBayar;
+    const progress = totalAnggota > 0 ? Math.round((sudahBayar / totalAnggota) * 100) : 0;
+
+    // Calculate total iuran collected (all time)
+    let totalIuran = 0;
+    for (const m of leaderboard.members) {
+      totalIuran += m.totalBayar;
+    }
+
+    // Calculate total pengeluaran
+    let totalPengeluaran = 0;
+    for (const item of allPengeluaran) {
+      totalPengeluaran += item.nominal;
+    }
+
+    // Dana tersedia
+    const danaTersedia = totalIuran - totalPengeluaran;
+
+    // Latest 5 pengeluaran
+    const latestPengeluaran = [...allPengeluaran]
+      .sort((a, b) => new Date(b.tanggal?.split("/").reverse().join("-") || 0) - new Date(a.tanggal?.split("/").reverse().join("-") || 0))
+      .slice(0, 5);
+
+    res.json({
+      success: true,
+      currentMonth: formatBulan(getCurrentMonth()),
+      totalAnggota,
+      sudahBayar,
+      belumBayar,
+      progress,
+      totalIuran,
+      totalPengeluaran,
+      danaTersedia,
+      leaderboard: leaderboard.members.slice(0, 10),
+      latestPengeluaran,
+    });
+  } catch (error) {
+    console.error("Public angkatan-summary error:", error);
+    res.status(500).json({ success: false, error: "Gagal mengambil data" });
+  }
+});
+
+// GET /api/public/leaderboard - Full leaderboard
+app.get("/api/public/leaderboard", async (req, res) => {
+  try {
+    const ip = req.ip || req.socket?.remoteAddress || "unknown";
+    const limit = checkPublicRateLimit(ip);
+    if (limit.blocked) {
+      return res.status(429).json({ error: "Terlalu banyak permintaan", retryAfter: limit.retryAfter });
+    }
+
+    const { getIuranLeaderboard } = require("./iuran");
+    const data = await getIuranLeaderboard();
+    res.json({ success: true, ...data });
+  } catch (error) {
+    console.error("Public leaderboard error:", error);
+    res.status(500).json({ success: false, error: "Gagal mengambil leaderboard" });
+  }
+});
+
+// GET /api/public/bulan-ini - Current month progress
+app.get("/api/public/bulan-ini", async (req, res) => {
+  try {
+    const ip = req.ip || req.socket?.remoteAddress || "unknown";
+    const limit = checkPublicRateLimit(ip);
+    if (limit.blocked) {
+      return res.status(429).json({ error: "Terlalu banyak permintaan", retryAfter: limit.retryAfter });
+    }
+
+    const { getIuranSummary } = require("./iuran");
+    const summary = await getIuranSummary();
+    res.json({ success: true, ...summary });
+  } catch (error) {
+    console.error("Public bulan-ini error:", error);
+    res.status(500).json({ success: false, error: "Gagal mengambil data" });
+  }
+});
+
+// GET /api/public/cashflow - Cashflow summary
+app.get("/api/public/cashflow", async (req, res) => {
+  try {
+    const ip = req.ip || req.socket?.remoteAddress || "unknown";
+    const limit = checkPublicRateLimit(ip);
+    if (limit.blocked) {
+      return res.status(429).json({ error: "Terlalu banyak permintaan", retryAfter: limit.retryAfter });
+    }
+
+    const { getIuranTrend, formatBulan } = require("./iuran");
+    const { getPengeluaranSummary } = require("./pengeluaran");
+    const { parseRupiah } = require("./utils/uang");
+
+    const pengeluaranByMonth = await getPengeluaranSummary().catch(() => ({}));
+
+    // Fetch spreadsheet for actual nominal
+    const { google } = require("googleapis");
+    const pathMod = require("path");
+    const auth = new google.auth.GoogleAuth({
+      keyFile: pathMod.join(__dirname, "credentials.json"),
+      scopes: ["https://www.googleapis.com/auth/spreadsheets.readonly"],
+    });
+    const client = await auth.getClient();
+    const sheets = google.sheets({ version: "v4", auth: client });
+    const sheetRes = await sheets.spreadsheets.values.get({
+      spreadsheetId: "1pThkIFIaR920okUQnlDkYT0nvWNxa80UlCJx9pIztR0",
+      range: "Iuran!A:ZZ",
+    });
+    const rows = sheetRes.data.values || [];
+    const header = rows[0].map((h) => String(h).trim());
+
+    const cashflow = [];
+    for (let i = 0; i < header.length; i++) {
+      const h = header[i];
+      if (!/^\d{4}-\d{1,2}$/.test(h)) continue;
+
+      let pemasukan = 0;
+      for (const row of rows.slice(1)) {
+        if (!row[0]) continue;
+        const val = parseRupiah(row[i] || "");
+        if (val > 0) pemasukan += val;
+      }
+
+      const pengeluaranData = pengeluaranByMonth[h] || { totalPengeluaran: 0 };
+      cashflow.push({
+        bulan: h,
+        bulanFormatted: formatBulan(h),
+        pemasukan,
+        pengeluaran: pengeluaranData.totalPengeluaran,
+        saldo: pemasukan - pengeluaranData.totalPengeluaran,
+      });
+    }
+
+    cashflow.sort((a, b) => {
+      const [ya, ma] = a.bulan.split("-").map(Number);
+      const [yb, mb] = b.bulan.split("-").map(Number);
+      return (ya * 12 + ma) - (yb * 12 + mb);
+    });
+
+    let totalPemasukan = 0;
+    let totalPengeluaran = 0;
+    for (const cf of cashflow) {
+      totalPemasukan += cf.pemasukan;
+      totalPengeluaran += cf.pengeluaran;
+    }
+
+    res.json({
+      success: true,
+      cashflow,
+      totalPemasukan,
+      totalPengeluaran,
+      saldoAkhir: totalPemasukan - totalPengeluaran,
+    });
+  } catch (error) {
+    console.error("Public cashflow error:", error);
+    res.status(500).json({ success: false, error: "Gagal mengambil data cashflow" });
+  }
+});
+
+// GET /api/public/members - All members with current month status
+app.get("/api/public/members", async (req, res) => {
+  try {
+    const ip = req.ip || req.socket?.remoteAddress || "unknown";
+    const limit = checkPublicRateLimit(ip);
+    if (limit.blocked) {
+      return res.status(429).json({ error: "Terlalu banyak permintaan", retryAfter: limit.retryAfter });
+    }
+
+    const { getAllMembersStatus, getIuranLeaderboard, getProfiles, formatBulan, getCurrentMonth } = require("./iuran");
+    const norm = s => String(s || "").toLowerCase().replace(/\s+/g, " ").trim();
+    const [members, leaderboard, profiles] = await Promise.all([
+      getAllMembersStatus().catch(() => []),
+      getIuranLeaderboard().catch(() => ({ members: [] })),
+      getProfiles().catch(() => ({})),
+    ]);
+
+    // Merge leaderboard totals into members
+    const leaderMap = {};
+    for (const lb of leaderboard.members) {
+      leaderMap[lb.nama] = { totalBayar: lb.totalBayar, bulanBayar: lb.bulanBayar, bulanTotal: lb.bulanTotal };
+    }
+
+    const enriched = members.map(m => {
+      const prof = profiles[norm(m.nama)] || {};
+      return {
+        nama: m.nama,
+        jurusan: prof.jurusan || "",
+        email: prof.email || "",
+        status: m.status,
+        nominal: m.nominal || 0,
+        ...(leaderMap[m.nama] || { totalBayar: 0, bulanBayar: 0, bulanTotal: 0 }),
+      };
+    });
+
+    res.json({
+      success: true,
+      currentMonth: formatBulan(getCurrentMonth()),
+      total: enriched.length,
+      members: enriched,
+    });
+  } catch (error) {
+    console.error("Public members error:", error);
+    res.status(500).json({ success: false, error: "Gagal mengambil data anggota" });
+  }
+});
+
+// GET /api/public/pengeluaran - All expenses, grouped by month
+app.get("/api/public/pengeluaran", async (req, res) => {
+  try {
+    const ip = req.ip || req.socket?.remoteAddress || "unknown";
+    const limit = checkPublicRateLimit(ip);
+    if (limit.blocked) {
+      return res.status(429).json({ error: "Terlalu banyak permintaan", retryAfter: limit.retryAfter });
+    }
+
+    const { getAllPengeluaran, getPengeluaranSummary } = require("./pengeluaran");
+    const { formatBulan } = require("./iuran");
+    const [allItems, summary] = await Promise.all([
+      getAllPengeluaran().catch(() => []),
+      getPengeluaranSummary().catch(() => ({})),
+    ]);
+
+    // Sort by tanggal descending (newest first)
+    allItems.sort((a, b) => {
+      const parseDate = (t) => {
+        if (!t) return 0;
+        const parts = t.split("/");
+        return new Date(+parts[2], +parts[1] - 1, +parts[0]).getTime();
+      };
+      return parseDate(b.tanggal) - parseDate(a.tanggal);
+    });
+
+    // Build monthly summaries
+    const bulanKeys = Object.keys(summary).sort();
+    const byMonth = [];
+    let grandTotal = 0;
+    for (const key of bulanKeys) {
+      const s = summary[key];
+      grandTotal += s.totalPengeluaran;
+      byMonth.push({
+        bulan: key,
+        bulanFormatted: key === "unknown" || !key ? "Tanpa Bulan" : formatBulan(key),
+        total: s.totalPengeluaran,
+        count: s.items.length,
+        items: s.items.sort((a, b) => {
+          const parseDate = (t) => {
+            if (!t) return 0;
+            const parts = t.split("/");
+            return new Date(+parts[2], +parts[1] - 1, +parts[0]).getTime();
+          };
+          return parseDate(b.tanggal) - parseDate(a.tanggal);
+        }),
+      });
+    }
+
+    res.json({
+      success: true,
+      total: grandTotal,
+      itemCount: allItems.length,
+      items: allItems,
+      byMonth,
+    });
+  } catch (error) {
+    console.error("Public pengeluaran error:", error);
+    res.status(500).json({ success: false, error: "Gagal mengambil data pengeluaran" });
   }
 });
 

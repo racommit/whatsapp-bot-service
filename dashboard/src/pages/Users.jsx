@@ -5,6 +5,7 @@ import { Badge } from '../components/ui/Badge'
 import { Button } from '../components/ui/Button'
 import { Card, CardHeader } from '../components/ui/Card'
 import { PageSpinner } from '../components/ui/Spinner'
+import { usePrivacy } from '../stores/privacy'
 
 function toWIB(ts) {
   if (!ts) return '—'
@@ -35,6 +36,8 @@ export default function Users() {
   const [search, setSearch] = useState('')
   const [filter, setFilter] = useState('all') // 'all' | 'banned' | 'warned'
   const [actionLoading, setActionLoading] = useState(null)
+  const privacyOn = usePrivacy()
+  const blur = privacyOn ? 'privacy-blur' : ''
 
   const load = useCallback(async () => {
     try {
@@ -193,12 +196,12 @@ export default function Users() {
                       <div>
                         {u.name ? (
                           <>
-                            <p className="text-sm font-medium text-zinc-100">{u.name}</p>
-                            <p className="text-[10px] text-zinc-500 font-mono mt-0.5">{formatUserId(u.userId)}</p>
+                            <p className={`text-sm font-medium text-zinc-100 ${blur}`}>{u.name}</p>
+                            <p className={`text-[10px] text-zinc-500 font-mono mt-0.5 ${blur}`}>{formatUserId(u.userId)}</p>
                           </>
                         ) : (
                           <>
-                            <p className="text-sm font-mono text-zinc-200">{formatUserId(u.userId)}</p>
+                            <p className={`text-sm font-mono text-zinc-200 ${blur}`}>{formatUserId(u.userId)}</p>
                             <p className="text-[10px] text-zinc-600 mt-0.5 italic">Nama belum tersimpan</p>
                           </>
                         )}

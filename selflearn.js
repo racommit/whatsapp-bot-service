@@ -837,6 +837,13 @@ function getPendingLearn(quotedMessageId) {
   return entry;
 }
 
+// Restore a pending entry if send to user failed, so admin can retry
+function restorePendingLearn(quotedMessageId, entry) {
+  if (!quotedMessageId || !entry) return;
+  pendingLearn.set(quotedMessageId, entry);
+  savePendingLearn(pendingLearn);
+}
+
 // Classify trigger text against existing autorespond entries
 // Returns { entryId, category, similarity } or null
 function classifyTrigger(normalizedText) {
@@ -1176,6 +1183,7 @@ module.exports = {
   recordMiss,
   forwardToAdmin,
   getPendingLearn,
+  restorePendingLearn,
   learnFromReply,
   getRandomFallback,
   isValidIndonesian,

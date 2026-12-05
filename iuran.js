@@ -8,7 +8,7 @@ const { getNickname, getGender } = require("./nicknames");
 // ===============================
 const SPREADSHEET_ID = "1pThkIFIaR920okUQnlDkYT0nvWNxa80UlCJx9pIztR0";
 const IURAN_PER_BULAN = 25_000;
-const CACHE_TTL = 30 * 1000; // 30 detik cache
+const CACHE_TTL = 5 * 60 * 1000; // 5 menit cache
 const SHEET_NAME = "Iuran";
 
 // ===============================
@@ -44,6 +44,61 @@ function nowWIB() {
 function getCurrentMonth() {
   const now = nowWIB();
   return `${now.getFullYear()}-${now.getMonth() + 1}`;
+}
+
+/**
+ * Normalisasi label bulan "YYYY-M" (buang leading zero pada bulan)
+ * biar "2027-02" dan "2027-2" dianggap sama.
+ */
+function normalizeMonthLabel(raw) {
+  const m = String(raw || "").trim().match(/^(\d{4})-(\d{1,2})$/);
+  if (!m) return null;
+  return `${m[1]}-${parseInt(m[2], 10)}`;
+}
+
+/**
+ * Ambil kolom-kolom bulan dari header, satu kolom per bulan unik.
+ * Melindungi dari header bulan duplikat/salah-label (mis. "2026-2" ketulis
+ * dua kali) supaya pembayaran TIDAK terhitung ganda. Kalau ada duplikat,
+ * kolom yang berisi nominal > 0 diprioritaskan, sisanya diabaikan + di-log.
+ *
+ * @param {string[]} header - baris header spreadsheet
+ * @param {string[]} [row]  - baris anggota (opsional, untuk pilih kolom berisi nilai)
+ * @returns {{index:number, month:string}[]} kolom bulan unik, terurut kronologis
+ */
+function resolveMonthColumns(header, row = null) {
+  const byMonth = new Map(); // month -> [indices]
+  header.forEach((h, i) => {
+    const month = normalizeMonthLabel(h);
+    if (!month) return;
+    if (!byMonth.has(month)) byMonth.set(month, []);
+    byMonth.get(month).push(i);
+  });
+
+  const cols = [];
+  for (const [month, indices] of byMonth) {
+    let chosen = indices[0];
+    if (indices.length > 1) {
+      console.warn(
+        `⚠️ Header bulan duplikat: "${month}" muncul di ${indices.length} kolom (index ${indices.join(", ")}). ` +
+        `Hanya dihitung sekali untuk mencegah double-count. Perbaiki label kolom di spreadsheet.`
+      );
+      if (row) {
+        const withVal = indices.find(idx => {
+          try { return parseRupiah(row[idx] || "") > 0; } catch (_) { return false; }
+        });
+        if (withVal !== undefined) chosen = withVal;
+      }
+    }
+    cols.push({ index: chosen, month });
+  }
+
+  cols.sort((a, b) => {
+    const [ay, am] = a.month.split("-").map(Number);
+    const [by, bm] = b.month.split("-").map(Number);
+    return ay - by || am - bm;
+  });
+  return cols;
 }
 
 /**
@@ -206,11 +261,9 @@ async function getIuranByNama(keyword, forceRefresh = false) {
     let totalBulan = 0;
     let bulanKosong = 0;
 
-    // Iterate through month columns
-    for (let i = waIndex + 1; i < header.length; i++) {
-      const bulan = header[i];
-
-      // Skip jika bukan format bulan atau belum sampai bulan ini
+    // Iterate through month columns (deduped: header bulan duplikat tidak dihitung ganda)
+    for (const { index: i, month: bulan } of resolveMonthColumns(header, matchedRow)) {
+      // Skip bulan yang belum sampai (bayar di muka tidak dihitung sebagai tunggakan)
       if (!isMonthUpToNow(bulan)) continue;
 
       totalBulan++;
@@ -397,7 +450,7 @@ Terima kasih atas partisipasinya.
  * Kalau match 1: return detail lengkap
  * Kalau match > 1: return daftar nama biar user pilih
  */
-async function searchIuranByNama(keyword, forceRefresh = false) {
+async function searchIuranByNama(keyword, forceRefresh = false, exactMatch = false) {
   if (!keyword || typeof keyword !== "string") {
     throw new Error("Keyword harus berupa string yang valid");
   }
@@ -417,7 +470,10 @@ async function searchIuranByNama(keyword, forceRefresh = false) {
   rows.slice(1).forEach((r) => {
     if (!r[namaIndex]) return;
     const nama = normalizeString(r[namaIndex]);
-    if (nama.includes(normalizedKeyword)) {
+    const isMatch = exactMatch
+      ? (nama === normalizedKeyword)
+      : nama.includes(normalizedKeyword);
+    if (isMatch) {
       matchedNames.push(r[namaIndex]);
     }
   });
@@ -729,14 +785,9 @@ async function getIuranLeaderboard(forceRefresh = false) {
   const waIndex = headerLower.indexOf("nomor_wa");
   if (namaIndex === -1) throw new Error("Kolom 'nama' tidak ditemukan");
 
-  // Find all month columns (including future - members may pay ahead)
-  const monthCols = [];
-  for (let i = 0; i < header.length; i++) {
-    if (/^\d{4}-\d{1,2}$/.test(headerLower[i])) {
-      monthCols.push(i);
-    }
-  }
-
+  // Find all month columns (including future - members may pay ahead),
+  // deduped per bulan unik supaya header duplikat tidak double-count.
+  const monthCols = resolveMonthColumns(header);
   const totalBulan = monthCols.length;
   const members = [];
 
@@ -747,7 +798,7 @@ async function getIuranLeaderboard(forceRefresh = false) {
     let totalBayar = 0;
     let bulanBayar = 0;
 
-    for (const colIdx of monthCols) {
+    for (const { index: colIdx } of monthCols) {
       try {
         const nominal = parseRupiah(row[colIdx] || "");
         if (nominal > 0) {
@@ -825,9 +876,59 @@ async function getDormantMembers(minBulan = 3, forceRefresh = false) {
 }
 
 // ===============================
+// PROFIL ANGGOTA (Sheet1)
+// ===============================
+let profileCache = null;
+let profileCacheTs = 0;
+
+/**
+ * Ambil profil anggota dari Sheet1: { nama, jurusan, email, status }
+ * Return map keyed by normalized name untuk lookup cepat.
+ */
+async function getProfiles(forceRefresh = false) {
+  const now = Date.now();
+  if (!forceRefresh && profileCache && now - profileCacheTs < CACHE_TTL) {
+    return profileCache;
+  }
+
+  const client = await auth.getClient();
+  const sheets = google.sheets({ version: "v4", auth: client });
+  const res = await sheets.spreadsheets.values.get({
+    spreadsheetId: SPREADSHEET_ID,
+    range: "Sheet1!A:Z",
+  });
+
+  const rows = res.data.values || [];
+  const map = {};
+  if (rows.length >= 2) {
+    const header = rows[0].map(h => String(h).toLowerCase().trim());
+    const iNama = header.findIndex(h => h === "nama");
+    const iJur = header.findIndex(h => h.includes("jurusan"));
+    const iMail = header.findIndex(h => h.includes("mail"));
+    const iStatus = header.findIndex(h => h === "status");
+
+    rows.slice(1).forEach(r => {
+      const nama = iNama >= 0 ? String(r[iNama] || "").trim() : "";
+      if (!nama) return;
+      map[normalizeString(nama)] = {
+        nama,
+        jurusan: iJur >= 0 ? String(r[iJur] || "").trim() : "",
+        email: iMail >= 0 ? String(r[iMail] || "").trim() : "",
+        status: iStatus >= 0 ? String(r[iStatus] || "").trim() : "",
+      };
+    });
+  }
+
+  profileCache = map;
+  profileCacheTs = now;
+  return map;
+}
+
+// ===============================
 // EXPORTS
 // ===============================
 module.exports = {
+  getProfiles,
   getIuranByNama,
   searchIuranByNama,
   markIuranLunas,

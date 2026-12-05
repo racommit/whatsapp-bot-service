@@ -1,0 +1,21 @@
+{
+  "date": "2026-7-7",
+  "repliedUsers": [
+    "120363402490105053",
+    "87841023467555"
+  ],
+  "users": {
+    "120363402490105053": {
+      "messageCount": 3,
+      "lastAutoReplyAt": 1783391457276,
+      "lastAutoReplyType": "ai",
+      "lastIncomingAt": "2026-07-07T02:30:57.233Z"
+    },
+    "87841023467555": {
+      "messageCount": 4,
+      "lastAutoReplyAt": 1783394891352,
+      "lastAutoReplyType": "ai",
+      "lastIncomingAt": "2026-07-07T03:28:28.081Z"
+    }
+  }
+}

@@ -3,6 +3,7 @@ import { api } from '../api/client'
 import { PageSpinner } from '../components/ui/Spinner'
 import { Modal, ConfirmModal } from '../components/ui/Modal'
 import { Button } from '../components/ui/Button'
+import { usePrivacy } from '../stores/privacy'
 
 function formatRp(n) {
   return 'Rp ' + Number(n || 0).toLocaleString('id-ID')
@@ -56,6 +57,8 @@ function IuranTab() {
   const [loading, setLoading] = useState(true)
   const [search, setSearch] = useState('')
   const [tab, setTab] = useState('belum')
+  const privacyOn = usePrivacy()
+  const blur = privacyOn ? 'privacy-blur' : ''
 
   const fetchData = useCallback(async () => {
     try {
@@ -191,7 +194,7 @@ function IuranTab() {
                   {(m.nama || '?')[0]?.toUpperCase()}
                 </div>
                 <div className="flex-1 min-w-0">
-                  <p className="text-sm font-medium text-zinc-200 truncate">{m.nama}</p>
+                  <p className={`text-sm font-medium text-zinc-200 truncate ${blur}`}>{m.nama}</p>
                   {tab === 'sudah' && m.nominal ? (
                     <p className="text-[11px] text-emerald-500 font-mono">{formatRp(m.nominal)}</p>
                   ) : tab === 'belum' ? (
@@ -346,6 +349,8 @@ function CashflowTab() {
 function LeaderboardTab() {
   const [data, setData] = useState(null)
   const [loading, setLoading] = useState(true)
+  const privacyOn = usePrivacy()
+  const blur = privacyOn ? 'privacy-blur' : ''
 
   useEffect(() => {
     api.getIuranLeaderboard().then(res => {
@@ -421,7 +426,7 @@ function LeaderboardTab() {
                       </div>
                     </div>
                     {/* Name */}
-                    <p className="text-xs font-medium text-zinc-200 text-center truncate w-full mb-1">{m.nama}</p>
+                    <p className={`text-xs font-medium text-zinc-200 text-center truncate w-full mb-1 ${blur}`}>{m.nama}</p>
                     <p className="text-[10px] text-zinc-500 mb-2">{m.bulanBayar}/{totalBulan} bulan</p>
                     {/* Podium bar */}
                     <div className={`w-full ${podiumHeights[i]} rounded-t-xl bg-gradient-to-t border border-b-0 ${podiumBg[i]} flex flex-col items-center justify-center`}>
@@ -445,7 +450,7 @@ function LeaderboardTab() {
                 <div key={m.nama} className="flex items-center gap-3 px-4 py-3 rounded-xl border bg-zinc-800/50 border-zinc-700">
                   <span className="text-lg">{i === 0 ? '\u{1F947}' : '\u{1F948}'}</span>
                   <div className="flex-1 min-w-0">
-                    <p className="text-sm font-medium text-zinc-200 truncate">{m.nama}</p>
+                    <p className={`text-sm font-medium text-zinc-200 truncate ${blur}`}>{m.nama}</p>
                     <p className="text-[10px] text-zinc-500">{m.bulanBayar}/{totalBulan} bulan</p>
                   </div>
                   <p className="text-sm font-mono font-bold text-emerald-400">{formatRp(m.totalBayar)}</p>
@@ -474,7 +479,7 @@ function LeaderboardTab() {
                       {(m.nama || '?')[0]?.toUpperCase()}
                     </div>
                     <div className="flex-1 min-w-0">
-                      <p className="text-sm text-zinc-300 truncate">{m.nama}</p>
+                      <p className={`text-sm text-zinc-300 truncate ${blur}`}>{m.nama}</p>
                       <div className="flex items-center gap-2 mt-1">
                         <div className="flex-1 h-1.5 bg-zinc-800 rounded-full overflow-hidden">
                           <div className={`h-full rounded-full ${barColor}`} style={{ width: `${pct}%` }} />
@@ -502,7 +507,7 @@ function LeaderboardTab() {
             </div>
             <div className="flex flex-wrap gap-2">
               {belumPernah.map((m, i) => (
-                <span key={i} className="px-3 py-1.5 bg-red-950/20 border border-red-900/20 rounded-lg text-xs text-red-400/70">
+                <span key={i} className={`px-3 py-1.5 bg-red-950/20 border border-red-900/20 rounded-lg text-xs text-red-400/70 ${blur}`}>
                   {m.nama}
                 </span>
               ))}

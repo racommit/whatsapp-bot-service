@@ -42,4 +42,13 @@
   .glow-green {
     box-shadow: 0 0 10px 2px rgba(52, 211, 153, 0.35);
   }
+
+  .privacy-blur {
+    filter: blur(6px);
+    user-select: none;
+    transition: filter 0.2s ease;
+  }
+  .privacy-blur:hover {
+    filter: blur(6px);
+  }
 }

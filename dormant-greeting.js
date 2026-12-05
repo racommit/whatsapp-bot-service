@@ -168,6 +168,42 @@ function saveState(state) {
 // CORE FUNCTIONS
 // ===============================
 
+let maxConsecutiveNoReply = 2; // Stop sapa setelah 2x berturut ga bales
+
+/**
+ * Ubah limit no-reply dari luar (command/dashboard).
+ * Naikkan = dormant yang ter-skip langsung aktif lagi tanpa reset.
+ */
+function setNoReplyLimit(limit) {
+  maxConsecutiveNoReply = limit;
+  console.log(`🔧 Dormant no-reply limit diubah ke ${limit}`);
+}
+
+function getNoReplyLimit() {
+  return maxConsecutiveNoReply;
+}
+
+/**
+ * Cek apakah member sudah disapa berturut-turut tanpa bales.
+ * Kalau sudah >= maxConsecutiveNoReply, jangan DM lagi.
+ */
+function hasExceededNoReplyLimit(nomorWa) {
+  const state = loadState();
+  const member = state.members[nomorWa];
+  if (!member?.history?.length) return false;
+
+  let streak = 0;
+  for (let i = member.history.length - 1; i >= 0; i--) {
+    if (!member.history[i].replied) {
+      streak++;
+    } else {
+      break;
+    }
+  }
+
+  return streak >= maxConsecutiveNoReply;
+}
+
 /**
  * Cek apakah member sudah disapa BULAN INI
  */
@@ -346,6 +382,10 @@ function getMembersToTagih() {
  */
 function prepareGreeting(nomorWa, nama) {
   if (alreadyGreetedThisMonth(nomorWa)) return null;
+  if (hasExceededNoReplyLimit(nomorWa)) {
+    console.log(`🛑 ${nama} sudah ${MAX_CONSECUTIVE_NO_REPLY}x disapa ga bales, stop DM`);
+    return null;
+  }
 
   const greeting = generateGreeting(nama, nomorWa);
   markGreeted(nomorWa, nama, greeting);
@@ -472,6 +512,10 @@ function createQueue(members) {
     if (alreadyGreetedThisMonth(m.nomorWa)) {
       return { nomorWa: m.nomorWa, nama: m.nama, greeting: null, status: "skipped" };
     }
+    if (hasExceededNoReplyLimit(m.nomorWa)) {
+      console.log(`🛑 ${m.nama} sudah ${MAX_CONSECUTIVE_NO_REPLY}x disapa ga bales, skip`);
+      return { nomorWa: m.nomorWa, nama: m.nama, greeting: null, status: "skipped" };
+    }
     const greeting = generateGreeting(m.nama, m.nomorWa);
     return {
       nomorWa: m.nomorWa,
@@ -541,6 +585,9 @@ function getQueueStats() {
 
 module.exports = {
   alreadyGreetedThisMonth,
+  hasExceededNoReplyLimit,
+  setNoReplyLimit,
+  getNoReplyLimit,
   generateGreeting,
   markGreeted,
   markReplied,

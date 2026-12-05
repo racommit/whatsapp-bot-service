@@ -10,8 +10,8 @@ const AI_QUEUE_CONFIG = {
   MAX_AI_RESPONSES_PER_DAY: 45,      // Quota AI response per hari
   MAX_PER_USER_PER_DAY: 5,            // Prevent one user eating all quota
   USER_LIMIT_WARNING_AT: 5,           // Kirim pesan lucu pas user udah capai limit
-  MIN_DELAY_AI_RESPONSE: 1 * 60_000,  // 1 menit delay sebelum kirim
-  MAX_DELAY_AI_RESPONSE: 3 * 60_000,  // 3 menit max delay
+  MIN_DELAY_AI_RESPONSE: 15_000,      // 15 detik delay sebelum kirim
+  MAX_DELAY_AI_RESPONSE: 45_000,      // 45 detik max delay
   MAX_QUEUE_SIZE: 50,                 // Don't let queue grow unbounded
   RESPONSE_MAX_AGE: 24 * 60 * 60_000, // Expire responses older than 24 hours
 };

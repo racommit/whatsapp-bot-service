@@ -4,12 +4,12 @@ const path = require("path");
 const FILE = path.join(__dirname, "rateLimit.json");
 
 // === KONFIGURASI ===
-const USER_COOLDOWN = 60_000;           // 60 detik
+const USER_COOLDOWN = 15_000;           // 15 detik
 const GLOBAL_WINDOW = 5 * 60_000;       // 5 menit
-const GLOBAL_LIMIT = 10;
+const GLOBAL_LIMIT = 30;
 
-const USER_DAILY_LIMIT = 2;
-const ADMIN_DAILY_LIMIT = 5;
+const USER_DAILY_LIMIT = 10;
+const ADMIN_DAILY_LIMIT = 25;
 
 // === CACHE ===
 let memoryCache = null;

@@ -537,13 +537,18 @@ async function sendThankYou(payer, safeSendMessage) {
       type: "dm",
       mode: "automated",
       skipQuota: true,
+      requiresInitiationSlot: true,
     });
 
     console.log(`✅ Thank you sent to ${payer.nama}`);
-    return true;
+    return { success: true, limitReached: false, error: null };
   } catch (err) {
+    if (err?.code === "DM_INITIATION_LIMIT") {
+      console.log(`🛑 Thank you pending: outbound init limit reached for ${payer.nama}`);
+      return { success: false, limitReached: true, error: err.message };
+    }
     console.error(`❌ Failed to thank ${payer.nama}:`, err.message);
-    return false;
+    return { success: false, limitReached: false, error: err.message };
   }
 }
 

@@ -7,6 +7,7 @@ import { Badge } from '../components/ui/Badge'
 import { PageSpinner } from '../components/ui/Spinner'
 import { toast } from '../components/ui/Alert'
 import { addNotification } from '../stores/notifications'
+import { usePrivacy } from '../stores/privacy'
 import { DraggableGrid } from '../components/ui/DraggableGrid'
 import {
   BarChart,
@@ -401,6 +402,7 @@ function AntiBanCard({ data, loading, onAction }) {
                   <span className="text-zinc-500 w-8 text-center">{h.score}</span>
                   <span className="text-zinc-400 truncate flex-1">{h.reason}</span>
                   <span className="text-zinc-600 shrink-0">
+                    {new Date(h.at).toLocaleDateString('id-ID', { day: '2-digit', month: 'short' })}{' '}
                     {new Date(h.at).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })}
                   </span>
                 </div>
@@ -435,6 +437,8 @@ function AntiBanCard({ data, loading, onAction }) {
 
 function IuranCard({ data, loading }) {
   const [tab, setTab] = useState('belum')
+  const privacyOn = usePrivacy()
+  const blur = privacyOn ? 'privacy-blur' : ''
 
   if (loading) return <CollapsibleCard title="Iuran Bulan Ini" className="flex-1"><PageSpinner /></CollapsibleCard>
   if (!data || data.error) return (
@@ -518,7 +522,7 @@ function IuranCard({ data, loading }) {
         ) : activeList.map((m, i) => (
           <div key={i} className="flex items-center gap-2 px-2 py-1.5 rounded-md hover:bg-zinc-800/40 transition-colors">
             <span className={`w-1.5 h-1.5 rounded-full flex-shrink-0 ${tab === 'belum' ? 'bg-red-500' : 'bg-emerald-500'}`} />
-            <span className="text-[11px] text-zinc-300 truncate">{m.nama}</span>
+            <span className={`text-[11px] text-zinc-300 truncate ${blur}`}>{m.nama}</span>
           </div>
         ))}
       </div>
@@ -533,6 +537,8 @@ const DEST_BADGE = (isGroup) => isGroup
   : <span className="text-[9px] px-1.5 py-0.5 rounded bg-emerald-950/60 text-emerald-400 border border-emerald-800/40 font-mono">DM</span>
 
 function IncomingList({ items }) {
+  const privacyOn = usePrivacy()
+  const blur = privacyOn ? 'privacy-blur' : ''
   if (!items?.length) return <p className="text-xs text-zinc-600 py-4 text-center">Belum ada pesan masuk</p>
   return (
     <div className="space-y-1.5">
@@ -543,7 +549,7 @@ function IncomingList({ items }) {
           </div>
           <div className="flex-1 min-w-0">
             <div className="flex items-center gap-2 mb-0.5">
-              <span className="text-[11px] font-mono text-zinc-400 truncate max-w-[130px]">{m.from}</span>
+              <span className={`text-[11px] font-mono text-zinc-400 truncate max-w-[130px] ${blur}`}>{m.from}</span>
               {DEST_BADGE(m.isGroup)}
             </div>
             <p className="text-xs text-zinc-200 break-words line-clamp-2">{m.text}</p>
@@ -556,6 +562,8 @@ function IncomingList({ items }) {
 }
 
 function AIList({ items }) {
+  const privacyOn = usePrivacy()
+  const blur = privacyOn ? 'privacy-blur' : ''
   if (!items?.length) return <p className="text-xs text-zinc-600 py-4 text-center">Tidak ada item AI queue</p>
   return (
     <div className="space-y-1.5">
@@ -564,7 +572,7 @@ function AIList({ items }) {
         return (
           <div key={item.id} className={`px-2.5 py-2 rounded-lg bg-zinc-800/40 border ${borderCls}`}>
             <div className="flex items-center justify-between mb-1">
-              <span className="text-[11px] font-medium text-zinc-300 truncate max-w-[60%]">{item.userName}</span>
+              <span className={`text-[11px] font-medium text-zinc-300 truncate max-w-[60%] ${blur}`}>{item.userName}</span>
               <Badge variant={item.status === 'sent' ? 'online' : item.status === 'pending' ? 'pending' : 'offline'}>{item.status}</Badge>
             </div>
             <p className="text-[11px] text-zinc-500 truncate"><span className="text-zinc-700">Q: </span>{item.originalMessage}</p>
@@ -714,6 +722,8 @@ const REPLY_BADGE = {
 function HourDetailModal({ hour, onClose }) {
   const [messages, setMessages] = useState([])
   const [loading, setLoading] = useState(true)
+  const privacyOn = usePrivacy()
+  const blur = privacyOn ? 'privacy-blur' : ''
 
   useEffect(() => {
     if (hour === null) return
@@ -785,7 +795,7 @@ function HourDetailModal({ hour, onClose }) {
                       {sender[0]?.toUpperCase()}
                     </div>
                     <div className="flex-1 min-w-0">
-                      <span className="text-[11px] font-mono text-zinc-300 truncate block">{sender}</span>
+                      <span className={`text-[11px] font-mono text-zinc-300 truncate block ${blur}`}>{sender}</span>
                     </div>
                     <div className="flex items-center gap-1.5 flex-shrink-0">
                       {m.isGroup
@@ -938,7 +948,9 @@ function TodayAnalyticsCard() {
 function DMQueueCard({ stats, loading: statusLoading }) {
   const [dmData, setDmData] = useState(null)
   const [loadingDM, setLoadingDM] = useState(true)
-  const [filter, setFilter] = useState(null) // null = no list shown
+  const [filter, setFilter] = useState(null)
+  const privacyOn = usePrivacy()
+  const blur = privacyOn ? 'privacy-blur' : '' // null = no list shown
 
   useEffect(() => {
     let cancelled = false
@@ -1009,8 +1021,8 @@ function DMQueueCard({ stats, loading: statusLoading }) {
                   <div key={i} className={`flex items-center gap-2.5 px-3 py-2 rounded-lg border ${cfg.bg}`}>
                     <span className={`w-2 h-2 rounded-full flex-shrink-0 ${cfg.dot}`} />
                     <div className="flex-1 min-w-0">
-                      <p className="text-[11px] text-zinc-200 truncate">{item.nama}</p>
-                      <p className="text-[10px] text-zinc-600 font-mono">{item.nomorWa}</p>
+                      <p className={`text-[11px] text-zinc-200 truncate ${blur}`}>{item.nama}</p>
+                      <p className={`text-[10px] text-zinc-600 font-mono ${blur}`}>{item.nomorWa}</p>
                     </div>
                     <div className="text-right flex-shrink-0">
                       <span className={`text-[10px] font-medium ${cfg.text}`}>{cfg.label}</span>
@@ -1039,6 +1051,8 @@ function DMQueueCard({ stats, loading: statusLoading }) {
 
 export default function Dashboard() {
   const { botStatus } = useAuth()
+  const privacyOn = usePrivacy()
+  const blur = privacyOn ? 'privacy-blur' : ''
 
   const [extra, setExtra] = useState({ event: null, iuran: null, scheduled: null, aiQueue: null, nextAction: null, antiban: null, loading: true })
   const [incoming, setIncoming] = useState([])
@@ -1178,7 +1192,7 @@ export default function Dashboard() {
 
       {/* ── Quota bar ── */}
       {s.quotas && (
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5 flex-shrink-0">
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 flex-shrink-0">
           <QuotaCard
             label="Total Harian"
             used={s.quotas.totalMsg?.used}
@@ -1188,6 +1202,14 @@ export default function Dashboard() {
             sub={s.messages?.date ? `Reset: ${s.messages.date}` : null}
           />
           <QuotaCard label="DM Broadcast" used={s.quotas.dmBroadcast?.used} max={null} icon="📨" loading={loading} sub="Pengingat iuran" />
+          <QuotaCard
+            label="Outbound Init"
+            used={s.quotas.outboundInit?.used}
+            max={s.quotas.outboundInit?.max}
+            icon="🧭"
+            loading={loading}
+            sub="5 orang/hari"
+          />
           <QuotaCard label="AI Response" used={s.quotas.aiResponse?.used} max={s.quotas.aiResponse?.max} icon="🤖" loading={loading} />
           <QuotaCard label="Grup Message" used={s.quotas.groupMsg?.used} max={s.quotas.groupMsg?.max} icon="📣" loading={loading} />
           <QuotaCard label="Autorespond" used={s.quotas.autorespond?.hits ?? 0} max={null} icon="📋" loading={loading}

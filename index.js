@@ -111,12 +111,12 @@ const MESSAGE_CONFIG = {
   MIN_MESSAGE_DELAY: 150 * 1000,  // 2.5 menit (anti-ban)
   MAX_MESSAGE_DELAY: 240 * 1000,  // 4 menit
   TYPING_DURATION: 3000,
-  MAX_MESSAGES_PER_DAY: 25,
-  MAX_DM_PER_DAY: 12,             // Quota khusus DM broadcast/schedule
-  MAX_AI_DM_PER_DAY: 10,          // Quota khusus AI response
-  MAX_GROUP_MSG_PER_DAY: 5,
+  MAX_MESSAGES_PER_DAY: 80,
+  MAX_DM_PER_DAY: 40,
+  MAX_AI_DM_PER_DAY: 25,
+  MAX_GROUP_MSG_PER_DAY: 20,
   START_HOUR: 8,
-  END_HOUR: 22,                   // Perpanjang sampai jam 22:00 WIB
+  END_HOUR: 22,
   // Channel separation: extra delay saat switch antara grup <-> DM
   CHANNEL_SWITCH_MIN_DELAY: 180 * 1000,  // 3 menit minimum
   CHANNEL_SWITCH_MAX_DELAY: 300 * 1000,  // 5 menit maximum
@@ -129,7 +129,9 @@ const DM_CONFIG = {
   BATCH_BREAK: 150 * 60 * 1000,   // 2.5 jam
   MAX_RETRIES: 1,
   RETRY_DELAY: 10 * 60 * 1000,
+  MAX_OUTBOUND_PERSONS_PER_DAY: 5, // Max orang unik yang di-DM duluan per hari
 };
+const DM_INITIATION_LIMIT_CODE = "DM_INITIATION_LIMIT";
 
 const GROUP_ID = "120363024508096916@g.us";
 const GROUP_ID_TESTING = "120363422934600566@g.us";
@@ -141,6 +143,8 @@ const QUEUE_FILE = path.join(__dirname, "dm_queue.json");
 const STATS_FILE = path.join(__dirname, "dm_stats.json");
 const MESSAGE_STATS_FILE = path.join(__dirname, "message_stats.json");
 const DAILY_NOTICE_FILE = path.join(__dirname, "dailyLimitNotice.json");
+const OUTBOUND_TODAY_FILE = path.join(__dirname, "outbound_today.json");
+const INCOMING_REPLY_STATE_FILE = path.join(__dirname, "incoming_reply_state.json");
 const AUTH_FOLDER = path.join(__dirname, "baileys_auth");
 
 // ===============================
@@ -150,6 +154,19 @@ let sock;
 let clientReady = false;
 let connectionState = "close";
 let isSendingDM = false;
+
+// --- Reconnect backoff & watchdog ---
+const RECONNECT_CONFIG = {
+  BASE_DELAY: 5 * 1000,         // percobaan pertama
+  MAX_DELAY: 5 * 60 * 1000,     // cap normal: 5 menit
+  FORBIDDEN_BASE: 15 * 60 * 1000, // 401/403 = ditolak server, jangan gedor
+  FORBIDDEN_MAX: 60 * 60 * 1000,  // cap 403: 1 jam
+  CONNECT_TIMEOUT: 60 * 1000,   // socket wajib "open" dalam 60s
+};
+let reconnectAttempts = 0;        // dipakai untuk backoff normal
+let forbiddenAttempts = 0;        // dipakai untuk backoff 401/403
+let reconnectTimer = null;        // hanya boleh ada satu reconnect terjadwal
+let connectWatchdog = null;       // deteksi socket nyangkut di "connecting"
 const scheduledAITimers = new Set(); // item ID yang sudah punya timer aktif
 let lastMessageTime = 0;
 
@@ -534,6 +551,421 @@ async function canSendMoreAIDM() {
 }
 
 // ===============================
+// DAILY OUTBOUND PERSON LIMITER
+// ===============================
+function normalizeDMRecipient(value) {
+  if (!value) return null;
+
+  const raw = String(value).trim();
+  if (!raw || raw.endsWith("@g.us")) return null;
+
+  if (raw.includes("@")) {
+    const jidClean = raw.replace(/@.*$/, "");
+    const digits = jidClean.replace(/[^\d]/g, "");
+    return digits || null;
+  }
+
+  const digits = raw.replace(/[^\d]/g, "");
+  return digits || null;
+}
+
+function uniqRecipients(values = []) {
+  return [...new Set(values.map(normalizeDMRecipient).filter(Boolean))];
+}
+
+function createOutboundTodayState() {
+  return {
+    date: getTodayDateString(),
+    outboundRecipients: [],
+    inboundRecipients: [],
+    // Backward compatibility untuk format lama.
+    recipients: [],
+  };
+}
+
+function sanitizeOutboundToday(raw) {
+  const today = getTodayDateString();
+  if (!raw || raw.date !== today) {
+    return createOutboundTodayState();
+  }
+
+  const outboundRecipients = uniqRecipients(
+    Array.isArray(raw.outboundRecipients)
+      ? raw.outboundRecipients
+      : Array.isArray(raw.recipients)
+        ? raw.recipients
+        : []
+  );
+  const inboundRecipients = uniqRecipients(raw.inboundRecipients);
+
+  return {
+    date: today,
+    outboundRecipients,
+    inboundRecipients,
+    recipients: outboundRecipients,
+  };
+}
+
+async function loadOutboundToday() {
+  try {
+    const data = await fs.readFile(OUTBOUND_TODAY_FILE, "utf8");
+    return sanitizeOutboundToday(JSON.parse(data));
+  } catch {
+    return createOutboundTodayState();
+  }
+}
+
+async function saveOutboundToday(data) {
+  const sanitized = sanitizeOutboundToday(data);
+  await fs.writeFile(OUTBOUND_TODAY_FILE, JSON.stringify(sanitized, null, 2));
+}
+
+/**
+ * Cek apakah DM ke user ini butuh slot outbound baru atau bisa bypass.
+ * Kalau user chat duluan hari ini, bot boleh balas tanpa makan slot.
+ */
+async function getDMInitiationDecision(chatId) {
+  const recipient = normalizeDMRecipient(chatId);
+  if (!recipient) {
+    return {
+      allowed: true,
+      reason: "not_dm",
+      recipient: null,
+      used: 0,
+      max: DM_CONFIG.MAX_OUTBOUND_PERSONS_PER_DAY,
+    };
+  }
+
+  const data = await loadOutboundToday();
+  const used = data.outboundRecipients.length;
+
+  if (data.inboundRecipients.includes(recipient)) {
+    return {
+      allowed: true,
+      reason: "inbound_session",
+      recipient,
+      used,
+      max: DM_CONFIG.MAX_OUTBOUND_PERSONS_PER_DAY,
+    };
+  }
+
+  if (data.outboundRecipients.includes(recipient)) {
+    return {
+      allowed: true,
+      reason: "already_initiated",
+      recipient,
+      used,
+      max: DM_CONFIG.MAX_OUTBOUND_PERSONS_PER_DAY,
+    };
+  }
+
+  if (used >= DM_CONFIG.MAX_OUTBOUND_PERSONS_PER_DAY) {
+    return {
+      allowed: false,
+      reason: "limit_reached",
+      recipient,
+      used,
+      max: DM_CONFIG.MAX_OUTBOUND_PERSONS_PER_DAY,
+    };
+  }
+
+  return {
+    allowed: true,
+    reason: "slot_available",
+    recipient,
+    used,
+    max: DM_CONFIG.MAX_OUTBOUND_PERSONS_PER_DAY,
+  };
+}
+
+async function markInboundSession(chatId) {
+  const recipient = normalizeDMRecipient(chatId);
+  if (!recipient) return false;
+
+  const data = await loadOutboundToday();
+  if (data.inboundRecipients.includes(recipient)) return false;
+
+  data.inboundRecipients.push(recipient);
+  await saveOutboundToday(data);
+  console.log(`↩️ DM session opened by user: ${recipient}`);
+  return true;
+}
+
+/**
+ * Catat user ini makan slot outbound hari ini.
+ * Kalau user sudah chat duluan hari ini, jangan dihitung sebagai outbound-initiation.
+ */
+async function markOutboundToday(chatId) {
+  const recipient = normalizeDMRecipient(chatId);
+  if (!recipient) return false;
+
+  const data = await loadOutboundToday();
+  if (data.inboundRecipients.includes(recipient) || data.outboundRecipients.includes(recipient)) {
+    return false;
+  }
+
+  data.outboundRecipients.push(recipient);
+  await saveOutboundToday(data);
+  console.log(`📋 Outbound init today: ${data.outboundRecipients.length}/${DM_CONFIG.MAX_OUTBOUND_PERSONS_PER_DAY} orang`);
+  return true;
+}
+
+function createDMInitiationLimitError(decision) {
+  const err = new Error(
+    `Outbound initiation limit ${decision.used}/${decision.max} reached`
+  );
+  err.code = DM_INITIATION_LIMIT_CODE;
+  err.decision = decision;
+  return err;
+}
+
+function isDMInitiationLimitError(err) {
+  return err?.code === DM_INITIATION_LIMIT_CODE;
+}
+
+function getOutboundTodayCount() {
+  try {
+    const data = require("fs").readFileSync(OUTBOUND_TODAY_FILE, "utf8");
+    const parsed = sanitizeOutboundToday(JSON.parse(data));
+    if (parsed.date !== getTodayDateString()) return 0;
+    return parsed.outboundRecipients.length;
+  } catch {
+    return 0;
+  }
+}
+
+// ===============================
+// INCOMING AUTO-REPLY GUARD
+// ===============================
+const INCOMING_REPLY_CONFIG = {
+  MAX_UNIQUE_USERS_PER_DAY: 30,
+  USER_COOLDOWN_MS: 30 * 1000,        // 30 detik cooldown per user
+  AI_START_AT_MESSAGE: 1,             // Langsung respond dari pesan pertama
+};
+
+function createIncomingReplyState() {
+  return {
+    date: getTodayDateString(),
+    repliedUsers: [],
+    users: {},
+  };
+}
+
+function sanitizeIncomingReplyUser(raw) {
+  return {
+    messageCount: Number.isFinite(raw?.messageCount) ? raw.messageCount : 0,
+    lastAutoReplyAt: Number.isFinite(raw?.lastAutoReplyAt) ? raw.lastAutoReplyAt : 0,
+    lastAutoReplyType: typeof raw?.lastAutoReplyType === "string" ? raw.lastAutoReplyType : null,
+    lastIncomingAt: typeof raw?.lastIncomingAt === "string" ? raw.lastIncomingAt : null,
+  };
+}
+
+function sanitizeIncomingReplyState(raw) {
+  const today = getTodayDateString();
+  if (!raw || raw.date !== today) {
+    return createIncomingReplyState();
+  }
+
+  const users = {};
+  for (const [userId, value] of Object.entries(raw.users || {})) {
+    const normalized = normalizeDMRecipient(userId);
+    if (!normalized) continue;
+    users[normalized] = sanitizeIncomingReplyUser(value);
+  }
+
+  return {
+    date: today,
+    repliedUsers: uniqRecipients(raw.repliedUsers),
+    users,
+  };
+}
+
+async function loadIncomingReplyState() {
+  try {
+    const data = await fs.readFile(INCOMING_REPLY_STATE_FILE, "utf8");
+    return sanitizeIncomingReplyState(JSON.parse(data));
+  } catch {
+    return createIncomingReplyState();
+  }
+}
+
+async function saveIncomingReplyState(state) {
+  const sanitized = sanitizeIncomingReplyState(state);
+  await fs.writeFile(INCOMING_REPLY_STATE_FILE, JSON.stringify(sanitized, null, 2));
+}
+
+async function recordIncomingAutoMessage(chatId) {
+  const userId = normalizeDMRecipient(chatId);
+  if (!userId) return null;
+
+  const state = await loadIncomingReplyState();
+  const user = state.users[userId] || sanitizeIncomingReplyUser();
+  user.messageCount += 1;
+  user.lastIncomingAt = new Date().toISOString();
+  state.users[userId] = user;
+  await saveIncomingReplyState(state);
+
+  return {
+    userId,
+    messageCount: user.messageCount,
+    hasAutoReplyToday: state.repliedUsers.includes(userId),
+    lastAutoReplyAt: user.lastAutoReplyAt || 0,
+  };
+}
+
+async function getIncomingAutoReplyDecision(chatId, replyType) {
+  const userId = normalizeDMRecipient(chatId);
+  if (!userId) {
+    return { allowed: false, reason: "invalid_user" };
+  }
+
+  const state = await loadIncomingReplyState();
+  const user = state.users[userId] || sanitizeIncomingReplyUser();
+  const now = Date.now();
+  const alreadyRepliedToday = state.repliedUsers.includes(userId);
+
+  if (replyType === "ai" && user.messageCount < INCOMING_REPLY_CONFIG.AI_START_AT_MESSAGE) {
+    return {
+      allowed: false,
+      reason: "wait_second_message",
+      messageCount: user.messageCount,
+    };
+  }
+
+  const cooldownRemaining = user.lastAutoReplyAt
+    ? INCOMING_REPLY_CONFIG.USER_COOLDOWN_MS - (now - user.lastAutoReplyAt)
+    : 0;
+  if (cooldownRemaining > 0) {
+    return {
+      allowed: false,
+      reason: "cooldown",
+      remainingMs: cooldownRemaining,
+      messageCount: user.messageCount,
+    };
+  }
+
+  if (!alreadyRepliedToday && state.repliedUsers.length >= INCOMING_REPLY_CONFIG.MAX_UNIQUE_USERS_PER_DAY) {
+    return {
+      allowed: false,
+      reason: "unique_cap_reached",
+      used: state.repliedUsers.length,
+      max: INCOMING_REPLY_CONFIG.MAX_UNIQUE_USERS_PER_DAY,
+      messageCount: user.messageCount,
+    };
+  }
+
+  return {
+    allowed: true,
+    reason: alreadyRepliedToday ? "existing_user" : "new_user",
+    messageCount: user.messageCount,
+    used: state.repliedUsers.length,
+    max: INCOMING_REPLY_CONFIG.MAX_UNIQUE_USERS_PER_DAY,
+  };
+}
+
+async function reserveIncomingAutoReply(chatId, replyType) {
+  const userId = normalizeDMRecipient(chatId);
+  if (!userId) {
+    return { allowed: false, reason: "invalid_user" };
+  }
+
+  const decision = await getIncomingAutoReplyDecision(chatId, replyType);
+  if (!decision.allowed) {
+    return decision;
+  }
+
+  const state = await loadIncomingReplyState();
+  const user = state.users[userId] || sanitizeIncomingReplyUser();
+  const alreadyRepliedToday = state.repliedUsers.includes(userId);
+  const now = Date.now();
+  const previousLastAutoReplyAt = user.lastAutoReplyAt || 0;
+  const previousLastAutoReplyType = user.lastAutoReplyType || null;
+
+  user.lastAutoReplyAt = now;
+  user.lastAutoReplyType = replyType;
+  state.users[userId] = user;
+  if (!alreadyRepliedToday) {
+    state.repliedUsers.push(userId);
+  }
+  await saveIncomingReplyState(state);
+
+  return {
+    allowed: true,
+    reason: alreadyRepliedToday ? "existing_user" : "new_user",
+    messageCount: user.messageCount,
+    used: state.repliedUsers.length,
+    max: INCOMING_REPLY_CONFIG.MAX_UNIQUE_USERS_PER_DAY,
+    userId,
+    wasAlreadyCounted: alreadyRepliedToday,
+    previousLastAutoReplyAt,
+    previousLastAutoReplyType,
+  };
+}
+
+async function rollbackIncomingAutoReplyReservation(decision) {
+  if (!decision?.allowed || !decision.userId) return false;
+
+  const state = await loadIncomingReplyState();
+  const user = state.users[decision.userId] || sanitizeIncomingReplyUser();
+  user.lastAutoReplyAt = decision.previousLastAutoReplyAt || 0;
+  user.lastAutoReplyType = decision.previousLastAutoReplyType || null;
+  state.users[decision.userId] = user;
+
+  if (!decision.wasAlreadyCounted) {
+    state.repliedUsers = state.repliedUsers.filter((id) => id !== decision.userId);
+  }
+
+  await saveIncomingReplyState(state);
+  return true;
+}
+
+function getIncomingReplySkipReason(decision) {
+  switch (decision?.reason) {
+    case "wait_second_message":
+      return `tunggu pesan ke-${INCOMING_REPLY_CONFIG.AI_START_AT_MESSAGE} (sekarang ${decision.messageCount || 0})`;
+    case "cooldown":
+      return `cooldown ${Math.ceil((decision.remainingMs || 0) / 1000)}s`;
+    case "unique_cap_reached":
+      return `cap user unik ${decision.used}/${decision.max} hari ini`;
+    default:
+      return decision?.reason || "blocked";
+  }
+}
+
+async function scheduleIncomingAutoReply({
+  chatId,
+  replyType,
+  replyText,
+  quotedMsg = null,
+  minDelayMs = 3000,
+  maxDelayMs = 10000,
+}) {
+  const decision = await reserveIncomingAutoReply(chatId, replyType);
+  if (!decision.allowed) {
+    console.log(`⏭️ Incoming ${replyType} skipped for ${chatId}: ${getIncomingReplySkipReason(decision)}`);
+    return { queued: false, reason: decision.reason, decision };
+  }
+
+  const delayMs = maxDelayMs <= minDelayMs
+    ? minDelayMs
+    : Math.floor(minDelayMs + Math.random() * (maxDelayMs - minDelayMs));
+
+  setTimeout(async () => {
+    try {
+      await safeSendMessage(chatId, replyText, {
+        type: "dm",
+        mode: "command",
+        quoted: quotedMsg,
+      });
+    } catch (err) {
+      console.error(`❌ Incoming ${replyType} send error:`, err.message);
+    }
+  }, delayMs);
+
+  return { queued: true, decision, delayMs };
+}
+
+// ===============================
 // SAFE MESSAGE SENDER
 // ===============================
 function isConnectionClosedError(err) {
@@ -567,6 +999,7 @@ async function safeSendMessage(chatId, content, options = {}) {
       type: options.type || "general",
       mode: options.mode || "system",
       skipQuota: !!options.skipQuota,
+      requiresInitiationSlot: !!options.requiresInitiationSlot,
       quoted: options.quoted || null,
       attempts: 0,
       addedAt: Date.now(),
@@ -638,11 +1071,24 @@ async function processMessageQueue() {
       continue;
     }
 
-    if (!item.skipQuota) {
+    let initiationDecision = null;
+    if (item.requiresInitiationSlot) {
+      initiationDecision = await getDMInitiationDecision(item.chatId);
+      if (!initiationDecision.allowed) {
+        console.log(
+          `🛑 Outbound init limit reached: ${initiationDecision.used}/${initiationDecision.max} orang hari ini`
+        );
+        item.reject(createDMInitiationLimitError(initiationDecision));
+        continue;
+      }
+    }
+
+    const shouldSkipQuota = item.skipQuota || item.mode === "command" || item.mode === "system";
+    if (!shouldSkipQuota) {
       const canSend = await canSendMessage(item.type);
       if (!canSend) {
         console.log(`🚫 Daily quota reached for ${item.type}. Message skipped.`);
-        item.reject(new Error("Daily quota reached"));
+        item.reject(new Error("Gua lagi cape bang coba lagi besok ya"));
         continue;
       }
     }
@@ -651,10 +1097,14 @@ async function processMessageQueue() {
       console.log(`💬 Sending ${item.type} message...`);
 
       // AntiBan: beforeSend check (warm-up limit, risk, jitter delay)
-      const abDecision = await antiban.beforeSend(item.chatId, item.content, {
-        mode: item.mode,
-        isNewChat: !antiban.state.recentRecipients.includes(item.chatId),
-      });
+      // Mode "system" dan "command" bypass AntiBan (event reminder, user commands)
+      const bypassAntiBan = item.mode === "system" || item.mode === "command";
+      const abDecision = bypassAntiBan
+        ? { allowed: true, delayMs: 0 }
+        : await antiban.beforeSend(item.chatId, item.content, {
+            mode: item.mode,
+            isNewChat: !antiban.state.recentRecipients.includes(item.chatId),
+          });
       if (!abDecision.allowed) {
         console.log(`🛡️ AntiBan blocked: ${abDecision.reason}`);
         item.reject(new Error(`AntiBan: ${abDecision.reason}`));
@@ -688,13 +1138,24 @@ async function processMessageQueue() {
         messageQueue.unshift(item);
         break;
       }
+      // Media (mis. kartu iuran): content sudah berupa payload Baileys utuh
+      const isMedia = item.content !== null && typeof item.content === "object";
       // AntiBan: vary content to make each message unique
-      const variedContent = item.mode !== "command" ? varyContent(item.content) : item.content;
-      const msgPayload = { text: variedContent };
+      const variedContent =
+        !isMedia && item.mode !== "command" ? varyContent(item.content) : item.content;
+      const msgPayload = isMedia ? item.content : { text: variedContent };
       const sendOpts = item.quoted ? { quoted: item.quoted } : undefined;
       await sock.sendMessage(item.chatId, msgPayload, sendOpts);
-      if (!item.skipQuota) {
+      if (!shouldSkipQuota) {
         await incrementMessageStats(item.type);
+      }
+
+      if (item.requiresInitiationSlot && initiationDecision?.reason !== "inbound_session") {
+        try {
+          await markOutboundToday(item.chatId);
+        } catch (markErr) {
+          console.error("⚠️ Failed to persist outbound DM state:", markErr.message);
+        }
       }
 
       // AntiBan: track success
@@ -796,6 +1257,7 @@ async function canNotifyLimit(userId) {
 // QUEUE MANAGEMENT
 // ===============================
 const DM_RETRY_DAYS = 7; // Minimal 7 hari sebelum DM ulang
+const DM_MAX_PER_MONTH = 2; // Maksimal 2x DM per orang per bulan
 
 function daysSinceLastDM(sentAt) {
   if (!sentAt) return Infinity;
@@ -811,10 +1273,13 @@ async function addToQueue(targets, meta) {
 
   // Simpan history DM (sukses) untuk tracking
   const historyMap = {};
+  // Track jumlah DM per orang bulan ini
+  const dmCountMap = {};
   if (isSameMonth) {
     queue.items.forEach(item => {
       if (item.status === "sukses") {
         historyMap[item.nomorWa] = item;
+        dmCountMap[item.nomorWa] = (dmCountMap[item.nomorWa] || 0) + (item.dmCount || 1);
       }
     });
     console.log(`📊 Found ${Object.keys(historyMap).length} users with DM history this month`);
@@ -843,7 +1308,17 @@ async function addToQueue(targets, meta) {
 
     // Cek history DM
     const prevDM = historyMap[cleanNomor];
+    const monthlyCount = dmCountMap[cleanNomor] || 0;
+
     if (prevDM) {
+      // Cek limit bulanan dulu: max 2x DM per orang per bulan
+      if (monthlyCount >= DM_MAX_PER_MONTH) {
+        console.log(`🚫 ${t.nama} sudah di-DM ${monthlyCount}x bulan ini (max ${DM_MAX_PER_MONTH}), skip`);
+        historyToKeep.push(prevDM);
+        skippedRecent++;
+        continue;
+      }
+
       const daysSince = daysSinceLastDM(prevDM.sentAt);
 
       if (daysSince < DM_RETRY_DAYS) {
@@ -854,7 +1329,7 @@ async function addToQueue(targets, meta) {
         continue;
       } else {
         // Sudah > 7 hari, DM ulang!
-        console.log(`🔄 ${t.nama} sudah ${daysSince} hari sejak DM terakhir, DM ulang!`);
+        console.log(`🔄 ${t.nama} sudah ${daysSince} hari sejak DM terakhir, DM ulang! (${monthlyCount + 1}/${DM_MAX_PER_MONTH} bulan ini)`);
         retriedAfter7Days++;
       }
     }
@@ -865,6 +1340,7 @@ async function addToQueue(targets, meta) {
       status: "pending",
       attempts: 0,
       addedAt: new Date().toISOString(),
+      dmCount: prevDM ? monthlyCount + 1 : 1, // Track jumlah DM bulan ini
       // Simpan info retry jika ada
       ...(prevDM ? { previousDM: prevDM.sentAt, retryCount: (prevDM.retryCount || 0) + 1 } : {}),
     });
@@ -1016,19 +1492,30 @@ async function sendDMWithRetry(orang, bulan, retryCount = 0, aiTemplate = null) 
     const jid = `${cleanNomor}@s.whatsapp.net`;
     // Use AI template if available, fallback to static template
     const nick = getNickname(orang.nama);
-    const text = aiTemplate
+    const text = orang.customMessage || (aiTemplate
       ? aiTemplate
         .replace(/\{nama\}/g, nick)
         .replace(/\{jumlah\}/g, "Rp 25.000")
         .replace(/\{bulan\}/g, bulan)
-      : getVariedMessage(orang.nama, bulan, cleanNomor);
-    await safeSendMessage(jid, text, { type: "dm", mode: "automated" });
+      : getVariedMessage(orang.nama, bulan, cleanNomor));
+    await safeSendMessage(jid, text, {
+      type: "dm",
+      mode: "automated",
+      requiresInitiationSlot: true,
+    });
     await incrementDMCount();
     await markAsProcessed(orang.nomorWa, "sukses");
 
     console.log(`✅ DM terkirim: ${orang.nama}`);
     return { status: "sukses", nama: orang.nama };
   } catch (err) {
+    if (isDMInitiationLimitError(err)) {
+      console.log(
+        `🛑 Outbound init limit reached sebelum DM ke ${orang.nama} (${cleanNomor})`
+      );
+      return { status: "limit_reached", nama: orang.nama, error: err.message };
+    }
+
     console.error(
       `❌ Gagal kirim DM: ${orang.nama} (${cleanNomor}) - ${err.message}`
     );
@@ -1079,15 +1566,24 @@ async function processDMQueue() {
     console.log(`\n🚀 Kirim ${pending.length} DM (static template)\n`);
 
     let sentCount = 0;
+    let handledCount = 0;
     let batchCount = 0;
 
     for (let i = 0; i < pending.length; i++) {
       if (!isWorkingHours()) break;
 
-      await sendDMWithRetry(pending[i], bulan, 0, aiTemplate);
-      sentCount++;
+      const result = await sendDMWithRetry(pending[i], bulan, 0, aiTemplate);
+      if (result.status === "limit_reached") {
+        console.log(`🛑 Outbound limit ${DM_CONFIG.MAX_OUTBOUND_PERSONS_PER_DAY} orang/hari tercapai, stop DM queue`);
+        break;
+      }
 
-      if (sentCount % DM_CONFIG.BATCH_SIZE === 0 && i < pending.length - 1) {
+      handledCount++;
+      if (result.status === "sukses") {
+        sentCount++;
+      }
+
+      if (handledCount % DM_CONFIG.BATCH_SIZE === 0 && i < pending.length - 1) {
         batchCount++;
         console.log(
           `\n🛑 Batch ${batchCount} selesai - Istirahat ${DM_CONFIG.BATCH_BREAK / 60000
@@ -1142,10 +1638,18 @@ async function processDormantQueue() {
           dormantGreeting.markQueueItem(item.nomorWa, "failed");
           continue;
         }
-        await safeSendMessage(jid, item.greeting, { type: "dm", mode: "automated" });
+        await safeSendMessage(jid, item.greeting, {
+          type: "dm",
+          mode: "automated",
+          requiresInitiationSlot: true,
+        });
         dormantGreeting.markQueueItem(item.nomorWa, "sent");
         console.log(`👋 Dormant queue: sapa ${item.nama} ✅`);
       } catch (err) {
+        if (isDMInitiationLimitError(err)) {
+          console.log(`🛑 Outbound limit ${DM_CONFIG.MAX_OUTBOUND_PERSONS_PER_DAY} orang/hari tercapai, stop dormant queue`);
+          break;
+        }
         console.error(`❌ Dormant queue: gagal sapa ${item.nama}:`, err.message);
         dormantGreeting.markQueueItem(item.nomorWa, "failed");
       }
@@ -1253,10 +1757,19 @@ async function processThankYouQueue() {
     for (let i = 0; i < dueItems.length; i++) {
       const item = dueItems[i];
 
-      const success = await sendThankYou(item, safeSendMessage, queue.month || "");
-      await markThankYouSent(item.nomorWa, success, success ? null : "handoff failed");
+      const result = await sendThankYou(item, safeSendMessage, queue.month || "");
+      if (result.limitReached) {
+        console.log(`🛑 Outbound limit ${DM_CONFIG.MAX_OUTBOUND_PERSONS_PER_DAY} orang/hari tercapai, stop thank you queue`);
+        break;
+      }
 
-      if (success) {
+      await markThankYouSent(
+        item.nomorWa,
+        result.success,
+        result.success ? null : (result.error || "handoff failed")
+      );
+
+      if (result.success) {
         sentCount++;
       }
 
@@ -1313,7 +1826,7 @@ function scheduleAIItem(itemId, userId, aiResponse, overrideDelayMs = null, quot
       }
 
       // Kondisi sementara: reschedule, tapi dengan batas max agar ga infinite loop
-      if (isDMPaused() || antiban.state.paused) {
+      if (isDMPaused() || antiban.isPaused()) {
         const count = (aiRescheduleCount.get(itemId) || 0) + 1;
         aiRescheduleCount.set(itemId, count);
 
@@ -1346,24 +1859,30 @@ function scheduleAIItem(itemId, userId, aiResponse, overrideDelayMs = null, quot
         await delay(extra);
       }
 
-      await safeSendMessage(userId, aiResponse, { type: "dm", mode: "automated", quoted: quotedMsg });
+      // Mark processed BEFORE sending to prevent race with catchUpAIQueue cron
+      // This ensures the 3-minute cron won't re-schedule this item while we're sending
       await markAIProcessed(itemId, true);
-      await incrementAIDMCount();
+      try {
+        await safeSendMessage(userId, aiResponse, { type: "dm", mode: "automated", quoted: quotedMsg });
+        await incrementAIDMCount();
+        console.log(`✅ AI terkirim: ${userId}`);
+      } catch (sendErr) {
+        // Send failed after marking processed — mark as failed so it can be retried
+        console.error(`❌ AI send failed after marking processed: ${sendErr.message}`);
+        await markAIProcessed(itemId, false, sendErr.message);
+      }
       aiRescheduleCount.delete(itemId);
-      console.log(`✅ AI terkirim: ${userId}`);
     } catch (err) {
       console.error(`❌ AI timer error: ${err.message}`);
       await markAIProcessed(itemId, false, err.message);
       aiRescheduleCount.delete(itemId);
-    } finally {
-      scheduledAITimers.delete(itemId);
     }
   }, delayMs);
 }
 
 // Catch-up: jadwalkan timer untuk item pending yang belum punya timer (setelah restart)
 async function catchUpAIQueue() {
-  if (isDMPaused() || antiban.state.paused) return;
+  if (isDMPaused() || antiban.isPaused()) return;
   await cleanupExpiredAIItems();
 
   // blocked list must match same rules used elsewhere
@@ -1628,38 +2147,43 @@ cron.schedule(
   { timezone: "Asia/Jakarta" }
 );
 
-// Hari besar H-3 reminder (daily 09:00) — kirim langsung tanpa nunggu cooldown grup
-cron.schedule(
-  "0 9 * * *",
-  async () => {
-    if (!clientReady) return;
+// Hari besar H-3 reminder — coba jam 09:00, retry tiap jam sampai berhasil
+async function sendH3Reminder() {
+  if (!clientReady) return;
 
-    try {
-      const h3 = pool.getH3Event();
-      if (!h3) return; // tidak ada event H-3 hari ini
+  try {
+    const h3 = pool.getH3Event();
+    if (!h3) return; // tidak ada event H-3 hari ini
 
-      const lastSentKey = getLastEventSentKey();
-      if (lastSentKey === h3.key) {
-        console.log(`⏭️ H-3 event sudah dikirim sebelumnya: ${h3.key}`);
-        return;
-      }
-
-      console.log(`🎉 Mengirim pengingat H-3: ${h3.event.title} (${h3.key})`);
-
-      // Static message (hemat token AI)
-      const messageText = h3.message;
-
-      await safeSendMessage(GROUP_ID, messageText, {
-        type: "group",
-        mode: "system", // bypass kuota harian normal
-      });
-
-      markEventSent(h3.key);
-      console.log(`✅ H-3 reminder terkirim dan dikunci: ${h3.key}`);
-    } catch (err) {
-      console.error("❌ Error H-3 event reminder:", err);
+    const lastSentKey = getLastEventSentKey();
+    if (lastSentKey === h3.key) {
+      console.log(`⏭️ H-3 event sudah dikirim sebelumnya: ${h3.key}`);
+      return;
     }
-  },
+
+    console.log(`🎉 Mengirim pengingat H-3: ${h3.event.title} (${h3.key})`);
+
+    const messageText = h3.message;
+
+    await safeSendMessage(GROUP_ID, messageText, {
+      type: "group",
+      mode: "system", // bypass kuota harian normal + AntiBan
+    });
+
+    markEventSent(h3.key);
+    console.log(`✅ H-3 reminder terkirim dan dikunci: ${h3.key}`);
+  } catch (err) {
+    console.error("❌ Error H-3 event reminder (will retry next hour):", err);
+  }
+}
+
+// Primary: jam 09:00
+cron.schedule("0 9 * * *", sendH3Reminder, { timezone: "Asia/Jakarta" });
+
+// Retry: tiap jam 10-21, cek apakah ada H-3 yang belum terkirim
+cron.schedule(
+  "0 10-21 * * *",
+  sendH3Reminder,
   { timezone: "Asia/Jakarta" }
 );
 
@@ -1677,8 +2201,12 @@ async function processGroupOutbox() {
 
     for (const item of items) {
       try {
-        await sock.sendMessage(item.groupId, { text: item.text });
-        console.log(`✅ Group outbox sent to ${item.groupId}`);
+        if (item.type === "iuran-card") {
+          await sendIuranCardAndMark(item.groupId || GROUP_ID);
+        } else {
+          await sock.sendMessage(item.groupId, { text: item.text });
+          console.log(`✅ Group outbox sent to ${item.groupId}`);
+        }
       } catch (err) {
         console.error(`❌ Group outbox failed:`, err.message);
       }
@@ -1690,6 +2218,126 @@ async function processGroupOutbox() {
     // File doesn't exist or empty — normal
   }
 }
+
+// ===============================
+// KARTU IURAN EVENT (PNG dari web)
+// ===============================
+const WEB_API = process.env.WEB_API_URL || "http://127.0.0.1:5050";
+const IURAN_CARD_EVENT_ID = process.env.IURAN_CARD_EVENT_ID || "1783268661673";
+
+function _rupiah(n) {
+  return "Rp " + String(Math.round(Number(n) || 0)).replace(/\B(?=(\d{3})+(?!\d))/g, ".");
+}
+
+function _sisaHari(deadline) {
+  const d = new Date(`${deadline}T00:00:00+07:00`);
+  if (isNaN(d)) return null;
+  const today = new Date(nowWIB().toDateString());
+  return Math.round((d - today) / 86_400_000);
+}
+
+function buildCardCaption(ev) {
+  const pct = ev.target ? Math.round((ev.terkumpul / ev.target) * 100) : 0;
+  const sisa = _sisaHari(ev.deadline);
+  const lines = [
+    `*Update ${ev.nama}*`,
+    "",
+    `Terkumpul ${_rupiah(ev.terkumpul)} dari ${_rupiah(ev.target)} (${pct}%)`,
+    `${ev.lunas} dari ${ev.total} orang sudah ikut 🙏`,
+  ];
+  if (sisa !== null && sisa > 0) {
+    lines.push("", `Deadline ${ev.deadline} — sisa ${sisa} hari.`);
+  } else if (sisa === 0) {
+    lines.push("", `Deadline *hari ini*.`);
+  }
+  lines.push("", "Cek status kamu di tigaenam.biz.id");
+  return lines.join("\n");
+}
+
+async function sendIuranCard(groupId = GROUP_ID) {
+  const res = await fetch(`${WEB_API}/api/events`);
+  if (!res.ok) throw new Error(`Web API ${res.status}`);
+  const { events } = await res.json();
+  const ev = (events || []).find((e) => String(e.id) === String(IURAN_CARD_EVENT_ID));
+  if (!ev) throw new Error(`Event ${IURAN_CARD_EVENT_ID} tidak ditemukan`);
+
+  const imgRes = await fetch(`${WEB_API}/api/events/${ev.id}/card.png`);
+  if (!imgRes.ok) throw new Error(`Card render ${imgRes.status}`);
+  const image = Buffer.from(await imgRes.arrayBuffer());
+
+  await safeSendMessage(
+    groupId,
+    { image, caption: buildCardCaption(ev) },
+    { type: "group", mode: "system" }
+  );
+  console.log(`✅ Kartu iuran terkirim ke ${groupId} (${ev.lunas}/${ev.total})`);
+}
+
+// ── Jadwal: tiap 3 hari sampai deadline, jam 19:00 WIB ──
+const IURAN_CARD_STATE_FILE = path.join(__dirname, "iuran_card_state.json");
+const IURAN_CARD_DAYS = [16, 19, 22, 25, 28, 31]; // Juli 2026
+const IURAN_CARD_MONTH = 7;
+const IURAN_CARD_YEAR = 2026;
+const IURAN_CARD_HOUR = 19;
+
+function _dateKey(d) {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(
+    d.getDate()
+  ).padStart(2, "0")}`;
+}
+
+async function loadIuranCardState() {
+  try {
+    return JSON.parse(await fs.readFile(IURAN_CARD_STATE_FILE, "utf8"));
+  } catch (_) {
+    return { lastSentDate: null };
+  }
+}
+
+/** Tanggal jadwal terakhir yang sudah lewat/hari ini. null = di luar masa kampanye. */
+function currentIuranCardDue(now) {
+  if (now.getFullYear() !== IURAN_CARD_YEAR || now.getMonth() + 1 !== IURAN_CARD_MONTH) {
+    return null;
+  }
+  const day = now.getDate();
+  const due = [...IURAN_CARD_DAYS].reverse().find((d) => d <= day);
+  return due ? `${IURAN_CARD_YEAR}-07-${String(due).padStart(2, "0")}` : null;
+}
+
+async function sendIuranCardAndMark(groupId = GROUP_ID) {
+  await sendIuranCard(groupId);
+  const state = await loadIuranCardState();
+  state.lastSentDate = _dateKey(nowWIB());
+  await fs.writeFile(IURAN_CARD_STATE_FILE, JSON.stringify(state, null, 2));
+}
+
+/**
+ * Kirim kartu bila siklus jadwal ini belum terkirim.
+ * Jam 19:00 = slot utama; setelah itu jadi percobaan ulang tiap jam sampai
+ * berhasil — termasuk hari-hari berikutnya bila bot mati semalaman.
+ */
+async function maybeSendIuranCard() {
+  const now = nowWIB();
+  const due = currentIuranCardDue(now);
+  if (!due) return; // belum mulai / kampanye sudah lewat
+
+  const state = await loadIuranCardState();
+  if (state.lastSentDate && state.lastSentDate >= due) return; // siklus ini sudah terkirim
+
+  const todayKey = _dateKey(now);
+  const isPrimarySlot = due === todayKey && now.getHours() === IURAN_CARD_HOUR;
+  const isCatchUp = due < todayKey || (due === todayKey && now.getHours() > IURAN_CARD_HOUR);
+  if (!isPrimarySlot && !isCatchUp) return;
+
+  try {
+    await sendIuranCardAndMark();
+  } catch (e) {
+    console.error(`❌ Kartu iuran (jadwal ${due}) gagal — coba lagi jam berikutnya:`, e.message);
+  }
+}
+
+// Slot utama 19:00, sisanya percobaan ulang bila slot utama gagal
+cron.schedule("0 9-21 * * *", maybeSendIuranCard, { timezone: "Asia/Jakarta" });
 
 setInterval(processGroupOutbox, 15_000); // check every 15 seconds
 
@@ -1771,17 +2419,27 @@ async function handleMessage(msg) {
         // Only respond to stickers/media in DMs (not groups) to avoid spam
         if (!isGroup) {
           const userId = remoteJid;
+          await markInboundSession(remoteJid).catch((err) => {
+            console.error("⚠️ Failed to mark inbound DM session:", err.message);
+          });
+          if (isBanned(userId)) {
+            console.log(`⛔ Media message from banned user: ${userId}`);
+            return;
+          }
+          await recordIncomingAutoMessage(remoteJid).catch((err) => {
+            console.error("⚠️ Failed to record incoming DM media:", err.message);
+          });
           const mediaMatch = findMediaMatch();
           if (mediaMatch) {
             console.log(`🎨 Media autorespond [${mediaMatch.id}] for ${userId} (type: ${messageType})`);
-            const autoDelay = 5000 + Math.random() * 10000;
-            setTimeout(async () => {
-              try {
-                await safeSendMessage(remoteJid, mediaMatch.reply, { type: "dm", quoted: msg });
-              } catch (err) {
-                console.error("❌ Media autorespond send error:", err.message);
-              }
-            }, autoDelay);
+            await scheduleIncomingAutoReply({
+              chatId: remoteJid,
+              replyType: "media",
+              replyText: mediaMatch.reply,
+              quotedMsg: msg,
+              minDelayMs: 5000,
+              maxDelayMs: 15000,
+            });
             return;
           }
         }
@@ -1801,6 +2459,12 @@ async function handleMessage(msg) {
     const participant = msg.key.participant;
     const isGroup = remoteJid.endsWith("@g.us");
     const userId = isGroup ? participant : remoteJid;
+
+    if (!isGroup) {
+      await markInboundSession(remoteJid).catch((err) => {
+        console.error("⚠️ Failed to mark inbound DM session:", err.message);
+      });
+    }
 
     console.log(`📩 Message: "${text.substring(0, 50)}" from ${userId}`);
     console.log(`📊 isGroup=${isGroup}, remoteJid=${remoteJid}`);
@@ -1824,7 +2488,14 @@ async function handleMessage(msg) {
     // SELF-LEARN: Handle admin reply in testing group
     // ===============================
     if (isTargetGroup2 && !text.startsWith("!") && !text.startsWith("/")) {
-      const quotedId = msg.message?.extendedTextMessage?.contextInfo?.stanzaId;
+      // Extract quoted stanzaId from any message type
+      const contextInfo = msg.message?.extendedTextMessage?.contextInfo
+        || msg.message?.imageMessage?.contextInfo
+        || msg.message?.videoMessage?.contextInfo
+        || msg.message?.audioMessage?.contextInfo
+        || msg.message?.documentMessage?.contextInfo
+        || Object.values(msg.message || {}).find(v => v?.contextInfo)?.contextInfo;
+      const quotedId = contextInfo?.stanzaId;
       if (quotedId) {
         const pending = selflearn.getPendingLearn(quotedId);
         if (pending) {
@@ -1840,6 +2511,8 @@ async function handleMessage(msg) {
               await sock.sendMessage(remoteJid, { text: `✅ Jawaban terkirim & bot udah belajar!` });
             } catch (err) {
               console.error("❌ SelfLearn teach reply error:", err.message);
+              // Restore pending entry so admin can retry
+              selflearn.restorePendingLearn(quotedId, pending);
             }
           }, teachDelay);
           return;
@@ -2117,15 +2790,22 @@ ${topList}
             await sock.sendMessage(remoteJid, { text: "❌ Bot JID belum tersedia" });
             return;
           }
-          await sock.sendMessage(botJid, { text });
-          await sock.sendMessage(remoteJid, { text: `🛡️ Shadow probe dikirim (${probeId})\nMenunggu konfirmasi 30 detik...` });
-          setTimeout(async () => {
-            const timedOut = antiban.checkProbeTimeout(30000);
-            const status = timedOut
-              ? `❌ Probe GAGAL — pesan tidak sampai!\n⚠️ Kemungkinan shadow ban.\nRisk: ${antiban.state.riskScore}/100`
-              : `✅ Probe OK — pesan terkirim & diterima.\nRisk: ${antiban.state.riskScore}/100`;
-            await sock.sendMessage(remoteJid, { text: `🛡️ Probe result:\n${status}` }).catch(() => {});
-          }, 32000);
+          const probeResult = await sock.sendMessage(botJid, { text });
+          // If sendMessage resolves with a key, delivery is confirmed
+          if (probeResult?.key?.id) {
+            antiban.confirmProbe(text);
+            await sock.sendMessage(remoteJid, { text: `🛡️ Probe result:\n✅ Probe OK — pesan terkirim & diterima.\nRisk: ${antiban.state.riskScore}/100` });
+          } else {
+            // Fallback: wait for echo (may not work on multi-device)
+            await sock.sendMessage(remoteJid, { text: `🛡️ Shadow probe dikirim (${probeId})\nMenunggu konfirmasi 30 detik...` });
+            setTimeout(async () => {
+              const timedOut = antiban.checkProbeTimeout(30000);
+              const status = timedOut
+                ? `❌ Probe GAGAL — pesan tidak sampai!\n⚠️ Kemungkinan shadow ban.\nRisk: ${antiban.state.riskScore}/100`
+                : `✅ Probe OK — pesan terkirim & diterima.\nRisk: ${antiban.state.riskScore}/100`;
+              await sock.sendMessage(remoteJid, { text: `🛡️ Probe result:\n${status}` }).catch(() => {});
+            }, 32000);
+          }
         } catch (err) {
           await sock.sendMessage(remoteJid, { text: `❌ Probe error: ${err.message}` });
         }
@@ -2152,9 +2832,11 @@ ${topList}
       if (cmd === "/dm-status") {
         const paused = isDMPaused();
         const pauseType = dmManualPause ? "MANUAL PAUSE" : "AUTO (restriction detected)";
+        const outboundUsed = getOutboundTodayCount();
         const statusText = `📊 *DM Status*
 
 ${paused ? `🛑 *PAUSED* — ${pauseType}` : "✅ *ACTIVE* — DM berjalan normal"}
+📤 Outbound init hari ini: ${outboundUsed}/${DM_CONFIG.MAX_OUTBOUND_PERSONS_PER_DAY}
 📈 Consecutive failures: ${consecutiveDMFailures}/${DM_FAIL_THRESHOLD}
 ${dmPausedAt ? `⏱️ Paused at: ${new Date(dmPausedAt).toLocaleString("id-ID", { timeZone: "Asia/Jakarta" })}` : ""}
 ${dmManualPause ? "⚠️ Manual pause — harus /dm-resume untuk resume" : dmPausedAt ? `⏳ Auto-resume: ${new Date(dmPausedAt + DM_PAUSE_AUTO_RESUME).toLocaleString("id-ID", { timeZone: "Asia/Jakarta" })}` : ""}`;
@@ -2246,6 +2928,25 @@ ${dmManualPause ? "⚠️ Manual pause — harus /dm-resume untuk resume" : dmPa
         return;
       }
 
+      // /sapa-limit [angka] — ubah limit no-reply dormant
+      if (cmd === "/sapa-limit") {
+        const newLimit = parseInt(args);
+        if (!args) {
+          const current = dormantGreeting.getNoReplyLimit();
+          await sock.sendMessage(remoteJid, {
+            text: `📊 *Dormant No-Reply Limit*\n\nSaat ini: ${current}x\nArtinya: member yang ${current}x berturut ga bales sapaan akan di-skip.\n\nUntuk ubah: /sapa-limit <angka>\nContoh: /sapa-limit 4`,
+          });
+        } else if (isNaN(newLimit) || newLimit < 1) {
+          await sock.sendMessage(remoteJid, { text: "❌ Angka harus minimal 1" });
+        } else {
+          dormantGreeting.setNoReplyLimit(newLimit);
+          await sock.sendMessage(remoteJid, {
+            text: `✅ Limit no-reply diubah ke ${newLimit}x\n\nMember yang sebelumnya ter-skip akan otomatis aktif lagi kalau streak-nya < ${newLimit}.`,
+          });
+        }
+        return;
+      }
+
       // /ping
       if (cmd === "/ping") {
         console.log("🏓 /ping received");
@@ -2263,6 +2964,7 @@ ${dmManualPause ? "⚠️ Manual pause — harus /dm-resume untuk resume" : dmPa
           const mem = process.memoryUsage();
           const msgStats = await getMessageStats();
           const queueStats = await getQueueStats();
+          const outboundUsed = getOutboundTodayCount();
 
           console.log("📊 Stats loaded successfully");
 
@@ -2272,7 +2974,8 @@ ${dmManualPause ? "⚠️ Manual pause — harus /dm-resume untuk resume" : dmPa
 📊 *Messages Today*
 ├ Total: ${msgStats.total}/${MESSAGE_CONFIG.MAX_MESSAGES_PER_DAY}
 ├ DM: ${msgStats.dm}/${MESSAGE_CONFIG.MAX_DM_PER_DAY}
-└ Group: ${msgStats.group}/${MESSAGE_CONFIG.MAX_GROUP_MSG_PER_DAY}
+├ Group: ${msgStats.group}/${MESSAGE_CONFIG.MAX_GROUP_MSG_PER_DAY}
+└ Outbound init: ${outboundUsed}/${DM_CONFIG.MAX_OUTBOUND_PERSONS_PER_DAY}
 
 💾 *Memory*
 ├ RSS: ${toMB(mem.rss)} MB
@@ -2524,6 +3227,13 @@ CONNECTED (Baileys)
         console.log(`🚫 User auto-banned: ${userId}`);
         return;
       }
+    }
+
+    if (isDMToBot && !isCommand) {
+      await recordIncomingAutoMessage(remoteJid).catch((err) => {
+        console.error("⚠️ Failed to record incoming DM text:", err.message);
+        return null;
+      });
     }
 
     // Daily quota check
@@ -2923,14 +3633,13 @@ CONNECTED (Baileys)
         const profReply = selflearn.getRandomProfanityResponse();
         console.log(`🤬 Profanity detected from ${userId}: "${text.substring(0, 40)}"`);
         if (_msgLogId) updateMessageReply(_msgLogId, "profanity", profReply).catch(() => {});
-        const profDelay = 3000 + Math.random() * 7000;
-        setTimeout(async () => {
-          try {
-            await safeSendMessage(remoteJid, profReply, { type: "dm" });
-          } catch (err) {
-            console.error("❌ Profanity response error:", err.message);
-          }
-        }, profDelay);
+        await scheduleIncomingAutoReply({
+          chatId: remoteJid,
+          replyType: "profanity",
+          replyText: profReply,
+          minDelayMs: 3000,
+          maxDelayMs: 10000,
+        });
         return;
       }
 
@@ -2942,15 +3651,14 @@ CONNECTED (Baileys)
         console.log(`📋 Autorespond hit [${autoMatch.id}] for ${userId}`);
         console.log(`📋 Autorespond reply to ${userId}: "${autoMatch.reply.substring(0, 100)}"`);
         if (_msgLogId) updateMessageReply(_msgLogId, "autorespond", autoMatch.reply).catch(() => {});
-        // Kirim dengan delay random 5-15 detik (biar natural)
-        const autoDelay = 5000 + Math.random() * 10000;
-        setTimeout(async () => {
-          try {
-            await safeSendMessage(remoteJid, autoMatch.reply, { type: "dm", quoted: msg });
-          } catch (err) {
-            console.error("❌ Autorespond send error:", err.message);
-          }
-        }, autoDelay);
+        await scheduleIncomingAutoReply({
+          chatId: remoteJid,
+          replyType: "autorespond",
+          replyText: autoMatch.reply,
+          quotedMsg: msg,
+          minDelayMs: 5000,
+          maxDelayMs: 15000,
+        });
         return;
       }
 
@@ -2962,14 +3670,14 @@ CONNECTED (Baileys)
       if (selflearnMatch) {
         console.log(`🧠 SelfLearn hit [${selflearnMatch.id}] for ${userId} (${selflearnMatch.matchType})`);
         if (_msgLogId) updateMessageReply(_msgLogId, "selflearn", selflearnMatch.reply).catch(() => {});
-        const slDelay = 5000 + Math.random() * 10000;
-        setTimeout(async () => {
-          try {
-            await safeSendMessage(remoteJid, selflearnMatch.reply, { type: "dm", quoted: msg });
-          } catch (err) {
-            console.error("❌ SelfLearn send error:", err.message);
-          }
-        }, slDelay);
+        await scheduleIncomingAutoReply({
+          chatId: remoteJid,
+          replyType: "selflearn",
+          replyText: selflearnMatch.reply,
+          quotedMsg: msg,
+          minDelayMs: 5000,
+          maxDelayMs: 15000,
+        });
         return;
       }
 
@@ -2986,6 +3694,12 @@ CONNECTED (Baileys)
       console.log(`🔍 [AI-DEBUG] ${userId}: shouldUseAI=${shouldUseAI}, groqEnabled=${groqConfig?.enabled}, groqConfig=${!!groqConfig}`);
 
       if (shouldUseAI && groqConfig.enabled) {
+        const aiGuard = await reserveIncomingAutoReply(remoteJid, "ai");
+        if (!aiGuard.allowed) {
+          console.log(`⏭️ AI skipped for ${userId}: ${getIncomingReplySkipReason(aiGuard)}`);
+          return;
+        }
+
         // RESERVE AI slot ATOMICALLY before calling API
         // This prevents race condition where multiple requests slip through
         const reservation = await reserveAISlot(userId);
@@ -3012,13 +3726,18 @@ CONNECTED (Baileys)
             const funnyDelay = 3000 + Math.random() * 5000;
             setTimeout(async () => {
               try {
-                await safeSendMessage(remoteJid, funnyReply, { type: "dm" });
+                await safeSendMessage(remoteJid, funnyReply, {
+                  type: "dm",
+                  mode: "automated",
+                });
               } catch (err) {
                 console.error("❌ Funny limit msg error:", err.message);
               }
             }, funnyDelay);
             console.log(`😂 Sent funny AI limit message to ${userId}`);
             if (_msgLogId) updateMessageReply(_msgLogId, "ai-limit-funny", funnyReply).catch(() => {});
+          } else {
+            await rollbackIncomingAutoReplyReservation(aiGuard).catch(() => {});
           }
 
           // Tetap forward ke admin sebagai fallback terakhir
@@ -3034,6 +3753,7 @@ CONNECTED (Baileys)
           // Global DM quota reached - cancel AI reservation and fallback to admin
           console.log(`🤖 Global DM quota reached for ${userId}, forwarding to admin`);
           await cancelAIReservation().catch(() => {});
+          await rollbackIncomingAutoReplyReservation(aiGuard).catch(() => {});
           selflearn.forwardToAdmin(sock, text, userId, GROUP_ID_TESTING).catch(() => {});
           if (_msgLogId) updateMessageReply(_msgLogId, "admin-fallback", null).catch(() => {});
           return;
@@ -3065,6 +3785,7 @@ CONNECTED (Baileys)
               console.log(`🤖 AI response not queued: ${queueResult.reason}`);
               // Queue failed - cancel reservation and fallback to admin
               await cancelAIReservation().catch(() => {});
+              await rollbackIncomingAutoReplyReservation(aiGuard).catch(() => {});
               console.log(`📌 AI queue failed for ${userId}, forwarding to admin`);
               selflearn.forwardToAdmin(sock, text, userId, GROUP_ID_TESTING).catch(() => {});
               if (_msgLogId) updateMessageReply(_msgLogId, "admin-fallback", null).catch(() => {});
@@ -3074,6 +3795,7 @@ CONNECTED (Baileys)
             console.log(`🤖 Groq API failed: ${aiResult.error}`);
             // Groq API error - cancel reservation and fallback to admin
             await cancelAIReservation().catch(() => {});
+            await rollbackIncomingAutoReplyReservation(aiGuard).catch(() => {});
             console.log(`📌 Groq error for ${userId}, forwarding to admin`);
             selflearn.forwardToAdmin(sock, text, userId, GROUP_ID_TESTING).catch(() => {});
             if (_msgLogId) updateMessageReply(_msgLogId, "admin-fallback", null).catch(() => {});
@@ -3083,6 +3805,7 @@ CONNECTED (Baileys)
           console.error("❌ Groq handler error:", err);
           // Error occurred - cancel reservation and fallback to admin
           await cancelAIReservation().catch(() => {});
+          await rollbackIncomingAutoReplyReservation(aiGuard).catch(() => {});
           console.log(`📌 Groq exception for ${userId}, forwarding to admin`);
           selflearn.forwardToAdmin(sock, text, userId, GROUP_ID_TESTING).catch(() => {});
           if (_msgLogId) updateMessageReply(_msgLogId, "admin-fallback", null).catch(() => {});
@@ -3210,7 +3933,52 @@ setInterval(async () => {
 // ===============================
 // CONNECTION LOGIC
 // ===============================
+/**
+ * Jadwalkan satu reconnect. Semua path reconnect wajib lewat sini supaya
+ * tidak pernah ada dua rantai reconnect jalan bersamaan.
+ */
+function scheduleReconnect(delayMs, reason) {
+  if (reconnectTimer) {
+    console.log(`🔄 Reconnect sudah terjadwal — skip (${reason})`);
+    return;
+  }
+  const mins = (delayMs / 60000).toFixed(1);
+  const human = delayMs >= 60000 ? `${mins} menit` : `${Math.round(delayMs / 1000)} detik`;
+  console.log(`🔄 Reconnecting in ${human} (${reason})`);
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = null;
+    connectToWhatsApp().catch((err) => {
+      // connectToWhatsApp bisa throw sebelum socket ada (mis. fetchLatestBaileysVersion gagal).
+      // Tanpa catch ini, rantai reconnect putus dan bot mati diam.
+      console.error("❌ connectToWhatsApp gagal:", err?.message || err);
+      reconnectAttempts++;
+      scheduleReconnect(nextBackoff(reconnectAttempts, false), "connect error");
+    });
+  }, delayMs);
+}
+
+/**
+ * Exponential backoff + jitter. 401/403 pakai tangga terpisah yang jauh lebih
+ * panjang: itu penolakan dari server WA, retry cepat justru memperkuat flag.
+ */
+function nextBackoff(attempt, isForbidden) {
+  const base = isForbidden ? RECONNECT_CONFIG.FORBIDDEN_BASE : RECONNECT_CONFIG.BASE_DELAY;
+  const cap = isForbidden ? RECONNECT_CONFIG.FORBIDDEN_MAX : RECONNECT_CONFIG.MAX_DELAY;
+  const raw = Math.min(cap, base * Math.pow(2, Math.max(0, attempt - 1)));
+  const jitter = raw * 0.2 * (Math.random() * 2 - 1); // ±20%
+  return Math.round(Math.max(1000, raw + jitter));
+}
+
+function clearConnectWatchdog() {
+  if (connectWatchdog) {
+    clearTimeout(connectWatchdog);
+    connectWatchdog = null;
+  }
+}
+
 async function connectToWhatsApp() {
+  clearConnectWatchdog();
+
   // Close old socket before creating new one to avoid conflict (status 440)
   if (sock) {
     try {
@@ -3232,14 +4000,35 @@ async function connectToWhatsApp() {
     auth: state,
     browser: ["Bot Angkatan", "Chrome", "1.0.0"],
     defaultQueryTimeoutMs: undefined,
-    syncFullHistory: true, // Enable untuk menerima pesan
+    syncFullHistory: false,
+    keepAliveIntervalMs: 30_000,
+    retryRequestDelayMs: 2000,
     getMessage: async (key) => {
-      // Return empty message untuk getMessage queries
       return { conversation: "" };
     },
   });
 
   console.log("🔧 Socket created, registering event listeners...");
+
+  // Watchdog: kalau socket nyangkut di "connecting" dan tidak pernah emit
+  // close/open, rantai reconnect ikut mati. Paksa tutup lalu coba lagi.
+  const watchedSock = sock;
+  connectWatchdog = setTimeout(() => {
+    connectWatchdog = null;
+    if (connectionState === "open") return;
+    console.log(
+      `⏱️ Connect timeout ${RECONNECT_CONFIG.CONNECT_TIMEOUT / 1000}s — socket nyangkut, paksa reconnect`
+    );
+    try {
+      watchedSock.ev.removeAllListeners();
+      watchedSock.end(undefined);
+    } catch (_) {}
+    if (sock === watchedSock) sock = undefined;
+    clientReady = false;
+    reconnectAttempts++;
+    scheduleReconnect(nextBackoff(reconnectAttempts, false), "connect timeout");
+  }, RECONNECT_CONFIG.CONNECT_TIMEOUT);
+
   const registeredEvents = new Set();
 
   // Handle credentials update
@@ -3261,18 +4050,27 @@ async function connectToWhatsApp() {
     }
 
     if (connection === "close") {
+      clearConnectWatchdog();
+
       const statusCode = lastDisconnect?.error?.output?.statusCode;
       const errorMessage = lastDisconnect?.error?.message || "Unknown";
+      const isBadMac = errorMessage?.toLowerCase().includes("bad mac");
+      const isForbidden = statusCode === 401 || statusCode === 403;
 
-      // AntiBan: track disconnect for risk scoring
-      antiban.onDisconnect(statusCode);
+      // AntiBan: track disconnect for risk scoring.
+      // handshakeFailure = ditolak sebelum autentikasi selesai — bukan indikasi
+      // pesan kita bermasalah, jadi bobot risknya beda (lihat antiban.js).
+      antiban.onDisconnect(statusCode, { handshakeFailure: !clientReady && isForbidden });
 
       console.log(`⚠️ Connection closed:`);
       console.log(`   Status code: ${statusCode}`);
       console.log(`   Error: ${errorMessage}`);
-      console.log(`   Full error:`, lastDisconnect?.error);
+      if (!isBadMac) console.log(`   Full error:`, lastDisconnect?.error);
 
       let shouldReconnect = true;
+      let reconnectDelay = null; // null = pakai backoff default
+      let reconnectReason = `status ${statusCode}`;
+
       try {
         const isConflict = errorMessage?.toLowerCase().includes("conflict");
         const isLoggedOut =
@@ -3280,22 +4078,66 @@ async function connectToWhatsApp() {
           statusCode === DisconnectReason.loggedOut &&
           !isConflict;
         shouldReconnect = !isLoggedOut;
-        if (isConflict) console.log("⚡ Conflict detected — will reconnect in 10s");
+        if (isConflict) {
+          reconnectDelay = 20000;
+          reconnectReason = "conflict";
+        }
       } catch (err) {
         console.error("⚠️ Error checking disconnect reason:", err.message);
         shouldReconnect = true;
+      }
+
+      if (isForbidden && reconnectDelay === null) {
+        forbiddenAttempts++;
+        reconnectDelay = nextBackoff(forbiddenAttempts, true);
+        reconnectReason = `HTTP ${statusCode} ditolak server (percobaan ke-${forbiddenAttempts})`;
+        console.log(
+          `🚫 Server WA menolak koneksi (${statusCode}). Backoff panjang — retry cepat justru memperkuat flag.`
+        );
+        if (forbiddenAttempts === 3) {
+          console.log(
+            "🚫 3x ditolak berturut-turut. Kemungkinan sesi/device sudah tidak valid — siapkan scan QR ulang."
+          );
+        }
+      }
+
+      // Bad MAC = corrupted session keys — clear them and reconnect
+      if (isBadMac) {
+        console.log("🔑 Bad MAC detected — clearing session keys (keeping creds)...");
+        try {
+          const authFiles = await fs.readdir(AUTH_FOLDER);
+          const sessionFiles = authFiles.filter(
+            (f) => f !== "creds.json" && (f.startsWith("pre-key-") || f.startsWith("sender-key-") || f.startsWith("session-") || f.startsWith("app-state-sync-key-"))
+          );
+          for (const file of sessionFiles) {
+            await fs.unlink(path.join(AUTH_FOLDER, file));
+          }
+          console.log(`🔑 Cleared ${sessionFiles.length} session files`);
+          reconnectDelay = 3000;
+          reconnectReason = "bad MAC — session keys dibersihkan";
+          shouldReconnect = true;
+        } catch (err) {
+          console.error("🔑 Failed to clear session keys:", err.message);
+        }
       }
 
       clientReady = false;
       markOffline();
 
       if (shouldReconnect) {
-        const delay = errorMessage?.toLowerCase().includes("conflict") ? 20000 : 5000;
-        console.log(`🔄 Reconnecting in ${delay / 1000} seconds...`);
-        setTimeout(() => connectToWhatsApp(), delay);
+        if (reconnectDelay === null) {
+          reconnectAttempts++;
+          reconnectDelay = nextBackoff(reconnectAttempts, false);
+        }
+        scheduleReconnect(reconnectDelay, reconnectReason);
+      } else {
+        console.log("🛑 Logged out — tidak reconnect. Perlu scan QR ulang.");
       }
     } else if (connection === "open") {
       console.log("✅ Connection opened successfully!");
+      clearConnectWatchdog();
+      reconnectAttempts = 0;
+      forbiddenAttempts = 0;
       clientReady = true;
 
       // AntiBan: track reconnect
@@ -3491,44 +4333,44 @@ antiban.load().then(() => {
   const PROBE_INTERVAL = 2 * 60 * 60 * 1000; // 2 hours
   const PROBE_TIMEOUT = 30000; // 30 seconds
 
-  setInterval(async () => {
-    if (!clientReady || !sock || antiban.state.paused) return;
-    if (antiban.state.messagesToday < 1) return; // only probe if we've been sending
+  // Probe helper: sendMessage success = delivery confirmed (no need to wait for echo)
+  async function runProbe() {
+    if (!clientReady || !sock) return;
+    const { probeId, text } = antiban.startProbe();
+    const botJid = sock.user?.id;
+    if (!botJid) {
+      antiban.state.probeStatus = "idle";
+      return;
+    }
 
     try {
-      const { probeId, text } = antiban.startProbe();
-      const botJid = sock.user?.id;
-      if (!botJid) return;
-
-      await sock.sendMessage(botJid, { text });
-      console.log(`🛡️ Probe sent to self: ${probeId}`);
-
-      // Check timeout after PROBE_TIMEOUT
-      setTimeout(() => {
-        antiban.checkProbeTimeout(PROBE_TIMEOUT);
-      }, PROBE_TIMEOUT + 2000);
+      const result = await sock.sendMessage(botJid, { text });
+      // If sendMessage resolves without error, the message was accepted by WA servers.
+      // This is sufficient proof that the connection is healthy — confirm immediately.
+      if (result?.key?.id) {
+        antiban.confirmProbe(text);
+        console.log(`🛡️ Probe ${probeId} confirmed via sendMessage success`);
+      } else {
+        // Fallback: wait for messages.upsert echo
+        console.log(`🛡️ Probe ${probeId} sent, waiting for echo confirmation...`);
+        setTimeout(() => antiban.checkProbeTimeout(PROBE_TIMEOUT), PROBE_TIMEOUT + 2000);
+      }
     } catch (err) {
       console.error("🛡️ Probe send failed:", err.message);
       antiban.state.probeStatus = "failed";
       antiban.state.probeFailCount++;
       antiban._addRisk(15, "Probe send error: " + err.message);
     }
+  }
+
+  setInterval(async () => {
+    if (!clientReady || !sock || antiban.isPaused()) return;
+    if (antiban.state.messagesToday < 1) return;
+    await runProbe();
   }, PROBE_INTERVAL);
 
   // Also run first probe 5 minutes after startup
-  setTimeout(async () => {
-    if (!clientReady || !sock) return;
-    try {
-      const { probeId, text } = antiban.startProbe();
-      const botJid = sock.user?.id;
-      if (!botJid) return;
-      await sock.sendMessage(botJid, { text });
-      console.log(`🛡️ Initial probe sent: ${probeId}`);
-      setTimeout(() => antiban.checkProbeTimeout(PROBE_TIMEOUT), PROBE_TIMEOUT + 2000);
-    } catch (err) {
-      console.error("🛡️ Initial probe failed:", err.message);
-    }
-  }, 5 * 60 * 1000);
+  setTimeout(() => runProbe(), 5 * 60 * 1000);
 
   return connectToWhatsApp();
 }).catch((err) => {

@@ -6,18 +6,21 @@ import { Badge } from '../components/ui/Badge'
 import { ConfirmModal } from '../components/ui/Modal'
 import { Alert, toast } from '../components/ui/Alert'
 import { PageSpinner } from '../components/ui/Spinner'
+import { usePrivacy } from '../stores/privacy'
 
 const TABS = ['broadcast', 'dm', 'queue']
 
 function QueueRow({ item }) {
+  const privacyOn = usePrivacy()
+  const blur = privacyOn ? 'privacy-blur' : ''
   return (
     <div className="flex items-center gap-3 px-4 py-3 border-b border-zinc-800/60 last:border-0 hover:bg-zinc-800/40">
       <div className="w-8 h-8 rounded-full bg-zinc-800 flex items-center justify-center text-sm flex-shrink-0">
         {item.nama?.[0]?.toUpperCase() || '?'}
       </div>
       <div className="flex-1 min-w-0">
-        <p className="text-sm font-medium text-zinc-200 truncate">{item.nama || 'Tidak diketahui'}</p>
-        <p className="text-xs text-zinc-400">{item.nomorWa} · {item.attempts || 0}x percobaan</p>
+        <p className={`text-sm font-medium text-zinc-200 truncate ${blur}`}>{item.nama || 'Tidak diketahui'}</p>
+        <p className={`text-xs text-zinc-400 ${blur}`}>{item.nomorWa} · {item.attempts || 0}x percobaan</p>
       </div>
       <div className="flex-shrink-0 text-right">
         <Badge variant="pending" dot>Pending</Badge>

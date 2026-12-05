@@ -11,6 +11,7 @@
  */
 
 const fs = require("fs").promises;
+const fsSync = require("fs");
 const path = require("path");
 
 const STATE_FILE = path.join(__dirname, "antiban_state.json");
@@ -99,6 +100,27 @@ const RISK_LEVELS = {
   CRITICAL: "critical", // 76-100: stop immediately
 };
 
+// Auto-pause punya masa berlaku. Tanpa ini bot terkunci selamanya sampai
+// ada reset manual — sekali kena 403 beruntun, bot diam permanen.
+const PAUSE_DURATION = {
+  [RISK_LEVELS.HIGH]: 2 * 60 * 60 * 1000,     // 2 jam
+  [RISK_LEVELS.CRITICAL]: 6 * 60 * 60 * 1000, // 6 jam
+};
+
+// Risk luruh seiring waktu, tidak bergantung probe. Probe tidak akan pernah
+// "ok" selama bot offline, jadi decay berbasis probe bisa deadlock.
+const RISK_DECAY = {
+  INTERVAL: 30 * 60 * 1000, // tiap 30 menit
+  POINTS: 1,
+};
+
+// 401/403 saat handshake ≠ pesan kita bermasalah. Beri bobot kecil, dan
+// batasi frekuensinya supaya loop reconnect tidak menggelembungkan skor.
+const HANDSHAKE_PENALTY = {
+  POINTS: 8,
+  COOLDOWN: 30 * 60 * 1000,
+};
+
 // ===============================
 // MAIN ANTIBAN CLASS
 // ===============================
@@ -126,7 +148,10 @@ class AntiBan {
       // Control
       paused: false,
       pausedAt: null,
+      pauseUntil: null,      // null = pause manual, tidak auto-expire
       pauseReason: null,
+      lastRiskDecay: null,
+      lastHandshakePenaltyAt: null,
 
       // Risk history (last 50 events)
       riskHistory: [],
@@ -150,18 +175,54 @@ class AntiBan {
       const saved = JSON.parse(data);
       this.state = { ...this.state, ...saved };
       this._loaded = true;
+      this._lastSaveTime = Date.now();
       console.log(`🛡️ AntiBan loaded: day ${this.getWarmUpDay()}, risk ${this.state.riskScore}, msgs today ${this.state.messagesToday}`);
     } catch {
       // First run — start warm-up
       this.state.warmUpStartDate = new Date().toISOString();
       this._loaded = true;
+      this._lastSaveTime = Date.now();
       await this.save();
       console.log("🛡️ AntiBan initialized — warm-up started (day 1/7)");
     }
     this._resetDailyIfNeeded();
+    this._watchForExternalReset();
+  }
+
+  /**
+   * Watch antiban_state.json for external changes (e.g. from dashboard API).
+   * When file is modified externally, reload state into memory.
+   */
+  _watchForExternalReset() {
+    if (this._watcher) return;
+    let debounceTimer = null;
+    try {
+      this._watcher = fsSync.watch(STATE_FILE, { persistent: false }, (eventType) => {
+        if (eventType !== "change") return;
+        if (this._lastSaveTime && Date.now() - this._lastSaveTime < 2000) return;
+        // Debounce: wait 500ms for file write to complete before reading
+        if (debounceTimer) clearTimeout(debounceTimer);
+        debounceTimer = setTimeout(async () => {
+          try {
+            const data = await fs.readFile(STATE_FILE, "utf8");
+            if (!data || !data.trim()) return; // empty file, skip
+            const saved = JSON.parse(data);
+            const oldRisk = this.state.riskScore;
+            this.state = { ...this.state, ...saved };
+            console.log(`🛡️ AntiBan state reloaded from file (external change): risk ${oldRisk} → ${this.state.riskScore}`);
+          } catch (err) {
+            // Ignore parse errors from partial writes
+          }
+        }, 500);
+      });
+      console.log("🛡️ AntiBan file watcher active");
+    } catch (err) {
+      console.error("🛡️ AntiBan file watch setup error:", err.message);
+    }
   }
 
   async save() {
+    this._lastSaveTime = Date.now();
     await fs.writeFile(STATE_FILE, JSON.stringify(this.state, null, 2));
   }
 
@@ -247,13 +308,73 @@ class AntiBan {
         });
       }
 
-      // Auto-pause at HIGH or CRITICAL
+      // Auto-pause at HIGH or CRITICAL — selalu berbatas waktu
       if (newLevel === RISK_LEVELS.HIGH || newLevel === RISK_LEVELS.CRITICAL) {
-        this.pause(`Auto-pause: risk ${newLevel} (${this.state.riskScore}/100) — ${reason}`);
+        this.pause(
+          `Auto-pause: risk ${newLevel} (${this.state.riskScore}/100) — ${reason}`,
+          PAUSE_DURATION[newLevel]
+        );
       }
     }
 
     this.save().catch(() => {});
+  }
+
+  /**
+   * Luruhkan risk berdasarkan waktu berjalan. Dipanggil dari jalur yang sering
+   * dilewati (beforeSend, getStats, reset harian).
+   */
+  _decayRisk() {
+    if (this.state.riskScore === 0) {
+      this.state.lastRiskDecay = Date.now();
+      return;
+    }
+    if (!this.state.lastRiskDecay) {
+      this.state.lastRiskDecay = Date.now();
+      return;
+    }
+    const elapsed = Date.now() - this.state.lastRiskDecay;
+    const ticks = Math.floor(elapsed / RISK_DECAY.INTERVAL);
+    if (ticks < 1) return;
+
+    const points = Math.min(this.state.riskScore, ticks * RISK_DECAY.POINTS);
+    this.state.lastRiskDecay += ticks * RISK_DECAY.INTERVAL;
+    if (points > 0) {
+      this.state.riskScore -= points;
+      this._logRiskChange(-points, "time decay");
+      console.log(`🛡️ Risk decay -${points} → ${this.state.riskScore}`);
+      this.save().catch(() => {});
+    }
+  }
+
+  /**
+   * Cek apakah auto-pause sudah kedaluwarsa; kalau ya, resume otomatis.
+   */
+  _checkPauseExpiry() {
+    if (!this.state.paused || !this.state.pauseUntil) return;
+    if (Date.now() < this.state.pauseUntil) return;
+
+    // Turunkan skor ke bawah ambang HIGH supaya tidak langsung kepause lagi
+    // pada event kecil berikutnya.
+    if (this.state.riskScore >= 51) {
+      this.state.riskScore = 45;
+      this._logRiskChange(0, "risk diturunkan ke 45 setelah pause berakhir");
+    }
+    this.state.paused = false;
+    this.state.pausedAt = null;
+    this.state.pauseUntil = null;
+    this.state.pauseReason = null;
+    this.state.lastRiskDecay = Date.now();
+    console.log("🛡️ AntiBan auto-resume — masa pause berakhir");
+    this.save().catch(() => {});
+  }
+
+  /**
+   * Satu-satunya sumber kebenaran status pause (sudah memperhitungkan expiry).
+   */
+  isPaused() {
+    this._checkPauseExpiry();
+    return this.state.paused;
   }
 
   _reduceRisk(points, reason = "recovery") {
@@ -280,9 +401,10 @@ class AntiBan {
    */
   async beforeSend(recipient, content, options = {}) {
     this._resetDailyIfNeeded();
+    this._decayRisk();
 
     // Check if paused
-    if (this.state.paused) {
+    if (this.isPaused()) {
       return { allowed: false, delayMs: 0, reason: `Paused: ${this.state.pauseReason}` };
     }
 
@@ -362,7 +484,7 @@ class AntiBan {
 
   // ---- Connection event hooks ----
 
-  onDisconnect(statusCode) {
+  onDisconnect(statusCode, options = {}) {
     this.state.lastDisconnect = Date.now();
 
     if (statusCode) {
@@ -374,13 +496,32 @@ class AntiBan {
     }
 
     // Skip risk penalty if already paused — prevent reconnect loop from inflating score
-    if (this.state.paused) {
+    if (this.isPaused()) {
       console.log("🛡️ Disconnect while paused — skipping risk penalty");
       this.save().catch(() => {});
       return;
     }
 
     this.state.disconnects++;
+
+    // Ditolak saat handshake: koneksi/IP yang ditolak, bukan bukti perilaku
+    // pengiriman kita bermasalah. Penalti kecil + cooldown supaya loop
+    // reconnect tidak menumpuk skor sampai terkunci.
+    if (options.handshakeFailure) {
+      const last = this.state.lastHandshakePenaltyAt || 0;
+      if (Date.now() - last < HANDSHAKE_PENALTY.COOLDOWN) {
+        console.log(`🛡️ HTTP ${statusCode} saat handshake — masih cooldown, skip penalti`);
+        this.save().catch(() => {});
+        return;
+      }
+      this.state.lastHandshakePenaltyAt = Date.now();
+      this._addRisk(
+        HANDSHAKE_PENALTY.POINTS,
+        `HTTP ${statusCode} saat handshake — koneksi ditolak server`
+      );
+      this.save().catch(() => {});
+      return;
+    }
 
     // Banned indicators
     if (statusCode === 401 || statusCode === 403) {
@@ -407,18 +548,24 @@ class AntiBan {
 
   // ---- Controls ----
 
-  pause(reason = "manual") {
+  pause(reason = "manual", durationMs = null) {
     this.state.paused = true;
     this.state.pausedAt = Date.now();
+    this.state.pauseUntil = durationMs ? Date.now() + durationMs : null;
     this.state.pauseReason = reason;
-    console.log(`🛡️ AntiBan PAUSED: ${reason}`);
+    const until = durationMs
+      ? ` (auto-resume dalam ${(durationMs / 3600000).toFixed(1)} jam)`
+      : " (manual — perlu resume manual)";
+    console.log(`🛡️ AntiBan PAUSED: ${reason}${until}`);
     this.save().catch(() => {});
   }
 
   resume() {
     this.state.paused = false;
     this.state.pausedAt = null;
+    this.state.pauseUntil = null;
     this.state.pauseReason = null;
+    this.state.lastRiskDecay = Date.now();
     console.log("🛡️ AntiBan RESUMED");
     this.save().catch(() => {});
   }
@@ -431,8 +578,36 @@ class AntiBan {
     this.state.httpErrors = [];
     this.state.paused = false;
     this.state.pausedAt = null;
+    this.state.pauseUntil = null;
     this.state.pauseReason = null;
+    this.state.lastRiskDecay = Date.now();
+    this.state.lastHandshakePenaltyAt = null;
+    this.state.probeFailCount = 0;
+    this.state.probeStatus = "idle";
+    this.state.riskHistory = [];
     console.log("🛡️ AntiBan RESET");
+    this.save().catch(() => {});
+  }
+
+  /**
+   * Reset only risk score and probe state (called from dashboard API).
+   */
+  resetRisk() {
+    this.state.riskScore = 0;
+    this.state.disconnects = 0;
+    this.state.failedMessages = 0;
+    this.state.consecutiveFailures = 0;
+    this.state.httpErrors = [];
+    this.state.paused = false;
+    this.state.pausedAt = null;
+    this.state.pauseUntil = null;
+    this.state.pauseReason = null;
+    this.state.lastRiskDecay = Date.now();
+    this.state.lastHandshakePenaltyAt = null;
+    this.state.probeFailCount = 0;
+    this.state.probeStatus = "idle";
+    this.state.riskHistory = [];
+    console.log("🛡️ AntiBan RISK RESET (via API)");
     this.save().catch(() => {});
   }
 
@@ -523,6 +698,8 @@ class AntiBan {
   // ---- Status ----
 
   getStats() {
+    this._decayRisk();
+    this._checkPauseExpiry();
     return {
       warmUpDay: this.getWarmUpDay(),
       warmUpLimit: this.getWarmUpLimit(),
@@ -532,6 +709,7 @@ class AntiBan {
       riskLevel: this.getRiskLevel(),
       paused: this.state.paused,
       pauseReason: this.state.pauseReason,
+      pauseUntil: this.state.pauseUntil,
       disconnects: this.state.disconnects,
       failedMessages: this.state.failedMessages,
       recommendation: this._getRecommendation(this.getRiskLevel()),
