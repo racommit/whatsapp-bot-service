@@ -1,6 +1,8 @@
-# Bot Angkatan
+# Bot Service
 
-WhatsApp bot otomatis untuk manajemen komunitas alumni **KALPATI Poltek GT Angkatan 2026**. Dibangun dengan [Baileys](https://github.com/WhiskeySockets/Baileys) — koneksi langsung ke WhatsApp Web protocol tanpa browser, hemat resource.
+WhatsApp bot otomatis untuk **manajemen komunitas** cocok untuk alumni, organisasi, kelas, angkatan, klub, maupun grup lain yang butuh pengelolaan anggota, iuran, dan interaksi otomatis. Dibangun dengan [Baileys](https://github.com/WhiskeySockets/Baileys)  koneksi langsung ke WhatsApp Web protocol tanpa browser, hemat resource.
+
+> Bot ini dapat disesuaikan untuk komunitas apa pun. Nama, nominal iuran, template pesan, dan aturan auto-reply semuanya bisa diatur lewat konfigurasi.
 
 ---
 
@@ -26,16 +28,16 @@ WhatsApp bot otomatis untuk manajemen komunitas alumni **KALPATI Poltek GT Angka
 |-------|-----------|
 | **Autorespond** | Pattern-matching auto-reply dengan wildcard, regex, dan fuzzy matching |
 | **Self-Learning** | Belajar otomatis dari pesan yang belum terjawab (TF-IDF + sinonim Indonesia) |
-| **Groq AI** | Integrasi LLaMA 3.3 via Groq API dengan memory per-user (30 menit) |
+| **Groq AI** | Integrasi LLaMA via Groq API dengan memory per-user (30 menit) |
 | **AI Queue** | Antrian AI response dengan rate-limit per user |
-| **Smart Engagement** | Progress bar, early bird appreciation, milestone celebration |
-| **Dormant Greeting** | Sapa otomatis member yang lama tidak aktif (100+ variasi sapaan) |
+| **Smart Engagement** | Progress bar, apresiasi pembayar awal, perayaan milestone |
+| **Dormant Greeting** | Sapa otomatis anggota yang lama tidak aktif (100+ variasi sapaan) |
 | **Message Pool** | Template pesan siap pakai |
 
 ### Keuangan
 | Fitur | Deskripsi |
 |-------|-----------|
-| **Iuran** | Tracking iuran bulanan via Google Sheets (Rp 25.000/bulan) |
+| **Iuran** | Tracking iuran anggota via Google Sheets (nominal dan periode dapat dikonfigurasi) |
 | **Pengeluaran** | CRUD pencatatan pengeluaran kas |
 | **Report** | Laporan otomatis (awal, tengah, akhir bulan) |
 
@@ -67,7 +69,7 @@ WhatsApp bot otomatis untuk manajemen komunitas alumni **KALPATI Poltek GT Angka
 |-------|-----------|
 | Bot Engine | Node.js ≥ 18 + Baileys |
 | API Server | Express 5 |
-| AI | Groq (LLaMA 3.3 70B) |
+| AI | Groq (LLaMA, model dapat dipilih di konfigurasi) |
 | Database | Google Sheets API + JSON file-based state |
 | Dashboard | React 18 + Vite + Tailwind CSS + Recharts |
 | Process Manager | PM2 |
@@ -81,7 +83,7 @@ WhatsApp bot otomatis untuk manajemen komunitas alumni **KALPATI Poltek GT Angka
 - **npm** ≥ 8
 - **PM2** (`npm install -g pm2`)
 - **Google Cloud** service account dengan akses Sheets API
-- **Groq API key** (untuk fitur AI)
+- **Groq API key** (untuk fitur AI, opsional)
 - **Nomor WhatsApp** yang akan digunakan sebagai bot
 
 ---
@@ -127,10 +129,12 @@ Edit `groq/groq_config.json`:
 ```json
 {
   "apiKey": "gsk_your_groq_api_key",
-  "model": "llama-3.1-8b-instant",
+  "model": "llama-3.3-70b-versatile",
   "enabled": true
 }
 ```
+
+> Model dapat diganti sesuai kebutuhan, misalnya `llama-3.1-8b-instant` untuk respons yang lebih cepat dan hemat kuota.
 
 ### 5. Build dashboard
 
@@ -150,13 +154,15 @@ cd ..
 | Variable | Default | Deskripsi |
 |----------|---------|-----------|
 | `API_PORT` | `3001` | Port API server |
-| `API_KEY` | `maungapain` | Bearer token untuk autentikasi API |
+| `API_KEY` | *(wajib diisi)* | Bearer token untuk autentikasi API dan login dashboard |
+
+> **Penting:** gunakan API key yang panjang dan acak, jangan gunakan nilai default atau mudah ditebak, terutama jika dashboard dapat diakses dari luar jaringan lokal.
 
 ### Google Sheets
 
 Bot membaca data dari spreadsheet dengan sheet berikut:
-- **Config** — Konfigurasi runtime (key-value)
-- **Iuran** — Data pembayaran iuran bulanan
+- **Config** — Konfigurasi runtime (key-value), misalnya nama komunitas, nominal iuran, dan pengaturan lain
+- **Iuran** — Data pembayaran iuran
 - **Pengeluaran** — Data pengeluaran kas
 
 ### File Konfigurasi
@@ -169,6 +175,14 @@ Bot membaca data dari spreadsheet dengan sheet berikut:
 | `autorespond.json` | Rules auto-reply |
 | `nicknames.json` | Mapping nama → nickname |
 | `whitelist.json` | Nomor yang di-whitelist |
+
+### Menyesuaikan untuk Komunitas Anda
+
+Hal-hal yang biasanya perlu disesuaikan:
+- **Identitas komunitas** — nama dan sapaan, lewat sheet `Config` dan template di `messagePool.js`
+- **Nominal & periode iuran** — lewat sheet `Config`
+- **Auto-reply** — edit `autorespond.json` atau kelola dari dashboard
+- **Nickname anggota** — edit `nicknames.json`
 
 ---
 
@@ -220,7 +234,7 @@ Setelah bot dan API server jalan, akses dashboard di:
 http://localhost:3001
 ```
 
-Login dengan API key (default: `maungapain`).
+Login dengan API key yang sudah Anda atur di environment variable `API_KEY`.
 
 ### Halaman Dashboard
 
@@ -232,7 +246,7 @@ Login dengan API key (default: `maungapain`).
 | **Broadcast** | Kirim pesan ke grup |
 | **Autorespond** | Kelola rules auto-reply |
 | **Iuran** | Status pembayaran & summary |
-| **Users** | Ban/unban/mute member |
+| **Users** | Ban/unban/mute anggota |
 | **Logs** | Real-time log viewer |
 | **Commands** | Daftar command tersedia |
 
@@ -319,7 +333,7 @@ bot-angkatan/
 ├── autorespond.js        # Auto-reply engine
 ├── selflearn.js          # Self-learning (TF-IDF)
 ├── smartEngagement.js    # Engagement system
-├── dormant-greeting.js   # Greeting member dormant
+├── dormant-greeting.js   # Greeting anggota dormant
 ├── iuran.js              # Tracking iuran (Google Sheets)
 ├── pengeluaran.js        # Tracking pengeluaran
 ├── report.js             # Report generator
