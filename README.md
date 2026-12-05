@@ -1,13 +1,22 @@
-# Bot Service
+# WhatsApp Bot Service
 
-WhatsApp bot otomatis untuk **manajemen komunitas** cocok untuk alumni, organisasi, kelas, angkatan, klub, maupun grup lain yang butuh pengelolaan anggota, iuran, dan interaksi otomatis. Dibangun dengan [Baileys](https://github.com/WhiskeySockets/Baileys)  koneksi langsung ke WhatsApp Web protocol tanpa browser, hemat resource.
+WhatsApp bot otomatis untuk **manajemen komunitas**, cocok untuk alumni, organisasi, kelas, angkatan, klub, maupun grup lain yang butuh pengelolaan anggota, iuran, dan interaksi otomatis. Dibangun dengan [Baileys](https://github.com/WhiskeySockets/Baileys). Koneksi langsung ke WhatsApp Web protocol tanpa browser, hemat resource.
 
 > Bot ini dapat disesuaikan untuk komunitas apa pun. Nama, nominal iuran, template pesan, dan aturan auto-reply semuanya bisa diatur lewat konfigurasi.
+
+## Preview
+
+### Dashboard
+![Dashboard Bot](assets/botdashboard.webp)
+
+### Bot di WhatsApp
+![Bot di WhatsApp](assets/botwa.webp)
 
 ---
 
 ## Daftar Isi
 
+- [Preview](#preview)
 - [Fitur](#fitur)
 - [Tech Stack](#tech-stack)
 - [Prasyarat](#prasyarat)
@@ -93,8 +102,8 @@ WhatsApp bot otomatis untuk **manajemen komunitas** cocok untuk alumni, organisa
 ### 1. Clone repository
 
 ```bash
-git clone https://github.com/racommit/bot-angkatan.git
-cd bot-angkatan
+git clone https://github.com/racommit/whatsapp-bot-service.git
+cd whatsapp-bot-service
 ```
 
 ### 2. Install dependencies
@@ -161,9 +170,9 @@ cd ..
 ### Google Sheets
 
 Bot membaca data dari spreadsheet dengan sheet berikut:
-- **Config** — Konfigurasi runtime (key-value), misalnya nama komunitas, nominal iuran, dan pengaturan lain
-- **Iuran** — Data pembayaran iuran
-- **Pengeluaran** — Data pengeluaran kas
+- **Config**: Konfigurasi runtime (key-value), misalnya nama komunitas, nominal iuran, dan pengaturan lain
+- **Iuran**: Data pembayaran iuran
+- **Pengeluaran**: Data pengeluaran kas
 
 ### File Konfigurasi
 
@@ -179,10 +188,10 @@ Bot membaca data dari spreadsheet dengan sheet berikut:
 ### Menyesuaikan untuk Komunitas Anda
 
 Hal-hal yang biasanya perlu disesuaikan:
-- **Identitas komunitas** — nama dan sapaan, lewat sheet `Config` dan template di `messagePool.js`
-- **Nominal & periode iuran** — lewat sheet `Config`
-- **Auto-reply** — edit `autorespond.json` atau kelola dari dashboard
-- **Nickname anggota** — edit `nicknames.json`
+- **Identitas komunitas**: nama dan sapaan, lewat sheet `Config` dan template di `messagePool.js`
+- **Nominal & periode iuran**: lewat sheet `Config`
+- **Auto-reply**: edit `autorespond.json` atau kelola dari dashboard
+- **Nickname anggota**: edit `nicknames.json`
 
 ---
 
@@ -191,10 +200,10 @@ Hal-hal yang biasanya perlu disesuaikan:
 ### Development (manual)
 
 ```bash
-# Terminal 1 — Bot utama
+# Terminal 1: Bot utama
 node index.js
 
-# Terminal 2 — API server
+# Terminal 2: API server
 node api-server.js
 ```
 
@@ -325,7 +334,7 @@ Authorization: Bearer <API_KEY>
 ## Struktur Project
 
 ```
-bot-angkatan/
+whatsapp-bot-service/
 ├── index.js              # Bot utama (Baileys + message handler)
 ├── api-server.js         # REST API server (Express)
 ├── config.js             # Config loader (Google Sheets)
